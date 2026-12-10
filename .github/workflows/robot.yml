@@ -1,0 +1,78 @@
+name: Gece Robotu
+
+on:
+  schedule:
+    - cron: "30 10 * * 1-5"
+    - cron: "30 14 * * 1-5"
+    - cron: "40 15 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      mod:
+        description: "liste / sonuc / veri"
+        required: true
+        default: "liste"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gece-robotu
+  cancel-in-progress: false
+
+jobs:
+  calis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TZ: Europe/Istanbul
+      PYTHONUNBUFFERED: "1"
+      GMAIL_ADRES: ${{ secrets.GMAIL_ADRES }}
+      GMAIL_SIFRE: ${{ secrets.GMAIL_SIFRE }}
+      ALICI: ${{ secrets.ALICI }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Hangi is?
+        id: mod
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "mod=${{ github.event.inputs.mod }}" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.schedule }}" = "30 10 * * 1-5" ]; then
+            echo "mod=sonuc" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.schedule }}" = "40 15 * * 1-5" ]; then
+            echo "mod=veri" >> $GITHUB_OUTPUT
+          else
+            echo "mod=liste" >> $GITHUB_OUTPUT
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Paketler
+        run: pip install borsapy pandas numpy
+
+      - name: Gecmis veri onbellegi
+        uses: actions/cache@v4
+        with:
+          path: veri_gece/gunluk
+          key: gunluk-${{ github.run_id }}
+          restore-keys: gunluk-
+
+      - name: Calistir
+        run: |
+          if [ "${{ steps.mod.outputs.mod }}" = "veri" ]; then
+            python veri_biriktir.py
+          else
+            python gece_robotu.py ${{ steps.mod.outputs.mod }}
+          fi
+
+      - name: Kayitlari depoya yaz
+        run: |
+          git config user.name "gece-robotu"
+          git config user.email "robot@users.noreply.github.com"
+          printf 'veri_gece/gunluk/\n__pycache__/\n' > .gitignore
+          git add -A
+          git diff --cached --quiet || git commit -m "${{ steps.mod.outputs.mod }} $(date +%F)"
+          git pull --rebase --autostash || true
+          git push || true
