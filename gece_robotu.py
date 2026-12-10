@@ -1,0 +1,332 @@
+"""GECE ROBOTU — "Günün yükselenlerini gece tut"
+
+Her işlem günü:
+  17:45-18:00  aksam_listesi.bat  -> 10 hisselik alış listesi
+  18:00-18:08  Midas kapanış seansında listeyi al (eşit tutar)
+  ertesi gün 09:40-09:55  Midas açılış seansında hepsini sat
+  istediğin zaman  sonuc_takip.bat -> kâğıt üzerindeki sonuçlar
+
+Kurallar:
+  - BIST Tüm içinden son 20 günde TL hacmi en yüksek 150 hisse
+  - Balon hisseler yok: son 1 yılda %150'den, son 6 ayda %90'dan fazla yükselenler çıkar
+  - Spekülatif hisseler yok: son 60 günde 5'ten fazla tavan/taban olanlar çıkar
+  - Bugün %9,5 ve üstü yükselen (tavana yakın) hisseler çıkar
+  - Bugün %1'den az yükselenler, hacmi normalin altında olanlar ve 20 günlük ortalamanın altındakiler çıkar
+  - Kalanlar arasından bugün en çok yükselen 10 hisse
+"""
+import os
+import sys
+import time
+from datetime import datetime, date
+
+import numpy as np
+import pandas as pd
+
+AYAR = {
+    "portfoy": 30000,        # TL — kendi paranla değiştir
+    "hisse_sayisi": 10,
+    "likit_sayi": 150,
+    "limit_gun_max": 5,      # son 60 günde en fazla kaç kez tavan/taban olmuş olabilir (spekülatif hisse filtresi)
+    "tavan_sinir": 9.5,      # bugün bundan fazla yükselen alınmaz
+    "balon_1yil": 150,       # son 250 gün getirisi % üst sınırı
+    "balon_6ay": 90,         # son 120 gün getirisi % üst sınırı
+    "hacim_min": 0.8,        # GitHub sürümü ~17:35'te çalışır (veri 15 dk gecikmeli), gün bitmediği için 0.8
+    "ort20_ustu": True,      # fiyat 20 günlük ortalamanın üstünde olmalı
+    "min_yukselis": 1.0,     # bugün en az bu kadar % yükselmiş olmalı
+    "kayma": 0.05,           # kâğıt takipte alış ve satışta varsayılan kayma %
+}
+
+KLASOR = "veri_gece"
+GUNLUK = os.path.join(KLASOR, "gunluk")
+KAYIT = os.path.join(KLASOR, "kagit_islemler.csv")
+
+
+def bp_al():
+    try:
+        import borsapy as bp
+        return bp
+    except ImportError:
+        print("borsapy kurulu değil:  pip install borsapy pandas numpy")
+        sys.exit(1)
+
+
+def liste_al(bp):
+    yol = os.path.join(KLASOR, "liste.csv")
+    if os.path.exists(yol) and date.fromtimestamp(os.path.getmtime(yol)) == date.today():
+        return pd.read_csv(yol, header=None)[0].tolist()
+    s = list(bp.Index("XUTUM").component_symbols)
+    pd.Series(s).to_csv(yol, index=False, header=False)
+    return s
+
+
+def gecmis_guncelle(bp, semboller):
+    """2 yıllık günlük veri (hacim ve balon hesabı için). 3 günden eskiyse yenilenir."""
+    os.makedirs(GUNLUK, exist_ok=True)
+    eksik = [s for s in semboller
+             if not os.path.exists(os.path.join(GUNLUK, f"{s}.csv"))
+             or (date.today() - date.fromtimestamp(os.path.getmtime(os.path.join(GUNLUK, f"{s}.csv")))).days > 3]
+    if eksik:
+        print(f"{len(eksik)} hissenin geçmiş verisi güncelleniyor (ilk sefer 5-10 dakika, sonra 3 günde bir)...")
+    for i, s in enumerate(eksik, 1):
+        try:
+            d = bp.Ticker(s).history(period="2y", interval="1d")
+            if d is not None and not d.empty:
+                d.to_csv(os.path.join(GUNLUK, f"{s}.csv"))
+        except Exception:
+            pass
+        if i % 50 == 0:
+            print(f"  {i}/{len(eksik)}")
+        time.sleep(0.2)
+
+
+def gunluk_oku(s):
+    yol = os.path.join(GUNLUK, f"{s}.csv")
+    if not os.path.exists(yol):
+        return None
+    d = pd.read_csv(yol)
+    d["tarih"] = pd.to_datetime(d.iloc[:, 0].astype(str).str[:10])
+    return d.drop_duplicates("tarih").set_index("tarih").sort_index()
+
+
+def aday_havuzu(semboller):
+    """Dünkü kapanışa kadar olan veriyle likit ve balonsuz hisseler."""
+    bugun = pd.Timestamp(date.today())
+    satir = []
+    for s in semboller:
+        d = gunluk_oku(s)
+        if d is None:
+            continue
+        d = d[d.index < bugun]                      # bugünün yarım mumunu kullanma
+        if len(d) < 60:
+            continue
+        c, v = d.Close, d.Volume
+        tlh = (c * v).tail(20).mean() / 1e6
+        r250 = (c.iloc[-1] / c.iloc[-251] - 1) * 100 if len(c) > 251 else 0
+        r120 = (c.iloc[-1] / c.iloc[-121] - 1) * 100 if len(c) > 121 else 0
+        deg = c.pct_change().abs().tail(60) * 100
+        lim60 = int(((deg >= 9.5) & (deg < 11)).sum())
+        satir.append(dict(hisse=s, tlh=tlh, r250=r250, r120=r120, lim60=lim60))
+    T = pd.DataFrame(satir).sort_values("tlh", ascending=False).head(AYAR["likit_sayi"])
+    balon = T[(T.r250 >= AYAR["balon_1yil"]) | (T.r120 >= AYAR["balon_6ay"]) | (T.lim60 > AYAR["limit_gun_max"])]
+    T = T[~T.hisse.isin(balon.hisse)]
+    return T, balon
+
+
+def anlik_degisim(bp, semboller):
+    """Bugünkü (15 dk gecikmeli) fiyat ve dünkü kapanışa göre değişim."""
+    bugun = date.today()
+    satir = []
+    for s in semboller:
+        try:
+            d = bp.Ticker(s).history(period="3mo", interval="1d")
+            if d is None or len(d) < 22:
+                continue
+            if pd.Timestamp(d.index[-1]).date() != bugun:
+                continue                             # bugün işlem görmemiş
+            son, onceki = float(d.Close.iloc[-1]), float(d.Close.iloc[-2])
+            hk = float(d.Volume.iloc[-1]) / float(d.Volume.iloc[-21:-1].mean())
+            ort20 = float(d.Close.iloc[-20:].mean())
+            satir.append(dict(hisse=s, fiyat=son, dun=onceki, degisim=(son / onceki - 1) * 100,
+                              hacim_kat=hk, ort20_fark=(son / ort20 - 1) * 100))
+        except Exception:
+            pass
+        time.sleep(0.15)
+    return pd.DataFrame(satir)
+
+
+def liste():
+    bp = bp_al()
+    os.makedirs(KLASOR, exist_ok=True)
+    simdi = datetime.now()
+    if simdi.weekday() >= 5:
+        print("Bugün hafta sonu, borsa kapalı.")
+        return
+    if simdi.hour < 17 or (simdi.hour == 17 and simdi.minute < 30):
+        print("UYARI: Liste 17:45 sonrası için tasarlandı. Şu an erken; fiyatlar değişebilir.\n")
+
+    semboller = liste_al(bp)
+    gecmis_guncelle(bp, semboller)
+    havuz, balon = aday_havuzu(semboller)
+    havuz[["hisse"]].to_csv(os.path.join(KLASOR, "likit_liste.csv"), index=False)
+    print(f"Likit {AYAR['likit_sayi']} hisse içinden balon/spekülatif olduğu için çıkarılan {len(balon)} hisse: "
+          f"{', '.join(balon.hisse) if len(balon) else 'yok'}")
+    print(f"{len(havuz)} hissenin güncel fiyatı alınıyor (15 dk gecikmeli)...")
+    A = anlik_degisim(bp, havuz.hisse.tolist())
+    if A.empty:
+        print("Bugün için fiyat gelmedi (tatil olabilir). Alım yok.")
+        return
+    tavan = A[A.degisim >= AYAR["tavan_sinir"]]
+    A = A[A.degisim < AYAR["tavan_sinir"]]
+    zayif = A[(A.hacim_kat < AYAR["hacim_min"]) | ((A.ort20_fark < 0) & AYAR["ort20_ustu"])
+              | (A.degisim <= AYAR["min_yukselis"])]
+    print(f"Elenen: bugün %{AYAR['min_yukselis']:.0f}'den az yükselen {int((A.degisim <= AYAR['min_yukselis']).sum())}, "
+          f"hacmi normalin altında {int((A.hacim_kat < AYAR['hacim_min']).sum())}, "
+          f"20 günlük ortalamanın altında {int((A.ort20_fark < 0).sum())} hisse")
+    if simdi.hour < 17:
+        print("NOT: Gün bitmediği için bugünkü hacim henüz düşük görünür; hacim kuralı 17:45'ten önce doğru çalışmaz.")
+    A = A[~A.hisse.isin(zayif.hisse)].sort_values("degisim", ascending=False)
+    sec = A.head(AYAR["hisse_sayisi"]).copy()
+    tutar = AYAR["portfoy"] / AYAR["hisse_sayisi"]
+    sec["lot"] = np.maximum((tutar // (sec.fiyat * 1.10)).astype(int), 1)   # tavandan emirde %10 fazla bloke
+    sec["tutar"] = sec.lot * sec.fiyat
+
+    print("\n" + "=" * 58)
+    print(f" GECE LİSTESİ  {simdi:%d.%m.%Y %H:%M}   (hisse başı ~{tutar:,.0f} TL)")
+    print("=" * 58)
+    print(f" {'Hisse':<8}{'Bugün %':>8}{'Hacim':>7}{'Fiyat':>10}{'Lot':>7}{'Tutar TL':>11}")
+    for _, r in sec.iterrows():
+        print(f" {r.hisse:<8}{r.degisim:>8.2f}{r.hacim_kat:>6.1f}x{r.fiyat:>10.2f}{r.lot:>7d}{r.tutar:>11,.0f}")
+    print("-" * 58)
+    print(f" Toplam: {sec.tutar.sum():,.0f} TL")
+    if len(sec) < AYAR["hisse_sayisi"]:
+        print(f" Not: kurala uyan sadece {len(sec)} hisse var; para bu hisselere bölünmedi, kalan nakitte bekler.")
+    if len(tavan):
+        print(f" Tavana yakın olduğu için alınmayan: {', '.join(tavan.hisse)}")
+    print("\n NE YAPACAKSIN:")
+    print("  1) 18:00-18:05 kapanış seansında TAVAN fiyattan limit alış gir (kapanış fiyatından dolar).")
+    print("     Midas'ta hissede 'brüt takas', 'tek fiyat' gibi TEDBİR uyarısı varsa O HİSSEYİ ALMA.")
+    print("  2) Yarın 09:40-09:55: her hisse için ALIŞ FİYATININ %0,2 ÜSTÜNE limit satış gir.")
+    print("     (Kârda açılırsa açılış fiyatından satılır; zararda açılırsa maliyetine dönünce satılır.)")
+    print("  3) Yarın 13:00: satılmayan kaldıysa emri iptal et, PİYASA emriyle sat.")
+    print("=" * 58)
+
+    # kâğıt üzerinde takip kaydı
+    sec2 = sec.assign(tarih=date.today().isoformat())[["tarih", "hisse", "fiyat", "lot", "degisim"]]
+    if os.path.exists(KAYIT):
+        eski = pd.read_csv(KAYIT)
+        eski = eski[eski.tarih != date.today().isoformat()]   # aynı gün tekrar çalıştırılırsa son liste geçerli
+        sec2 = pd.concat([eski, sec2])
+    sec2.to_csv(KAYIT, index=False)
+    with open(os.path.join(KLASOR, f"liste_{date.today():%Y%m%d}.txt"), "w", encoding="utf-8") as f:
+        f.write(sec.to_string(index=False))
+
+
+def _saatlik(bp, s):
+    try:
+        d = bp.Ticker(s).history(period="3mo", interval="1h")
+        d = d.copy()
+        d["tarih"] = pd.Series(d.index.astype(str), index=d.index).str[:10].values
+        d["saat"] = pd.Series(d.index.astype(str), index=d.index).str[11:13].astype(int).values
+        return d
+    except Exception:
+        return None
+
+
+def sonuc():
+    """Kayıtlı listelerin sonucu. Alış: kapanış fiyatı.
+    Satış kuralı: açılış >= maliyet+%0,2 ise açılıştan; değilse 13:00'e kadar maliyet+%0,2'ye gelirse oradan;
+    gelmezse 13:00 fiyatından. Karşılaştırma için 'sadece açılışta sat' sonucu da yazılır."""
+    bp = bp_al()
+    if not os.path.exists(KAYIT):
+        print("Henüz kayıt yok. Önce aksam_listesi.bat çalıştır.")
+        return
+    K = pd.read_csv(KAYIT)
+    satir, gun_cache, saat_cache = [], {}, {}
+    for _, r in K.iterrows():
+        if r.hisse not in gun_cache:
+            try:
+                d = bp.Ticker(r.hisse).history(period="3mo", interval="1d")
+                d.index = pd.to_datetime(pd.Series(d.index).astype(str).str[:10]).values
+                gun_cache[r.hisse] = d
+            except Exception:
+                gun_cache[r.hisse] = None
+            saat_cache[r.hisse] = _saatlik(bp, r.hisse)
+            time.sleep(0.15)
+        d, hs = gun_cache[r.hisse], saat_cache[r.hisse]
+        if d is None:
+            continue
+        t = pd.Timestamp(r.tarih)
+        if t not in d.index:
+            continue
+        i = d.index.get_loc(t)
+        if i + 1 >= len(d):
+            continue                                  # henüz satış günü gelmedi
+        al = float(d.Close.iloc[i])
+        acilis = float(d.Open.iloc[i + 1])
+        ert = d.index[i + 1].strftime("%Y-%m-%d")
+        hedef = al * 1.002
+        if acilis >= hedef:
+            sat, nasil = acilis, "açılış"
+        else:
+            sat, nasil = None, None
+            if hs is not None:
+                x = hs[(hs.tarih == ert) & (hs.saat >= 10) & (hs.saat <= 12)].sort_values("saat")
+                for _, b in x.iterrows():
+                    if b.High >= hedef * 1.001:
+                        sat, nasil = max(float(b.Open), hedef), f"maliyete döndü ({int(b.saat)}:00 civarı)"
+                        break
+                if sat is None and len(x):
+                    sat, nasil = float(x.Close.iloc[-1]), "13:00 zararla"
+            if sat is None:
+                if hs is None or not len(hs[hs.tarih == ert]):
+                    continue                          # saatlik veri yok / gün bitmedi
+        k = AYAR["kayma"]
+        net = (sat * (1 - k / 100) / (al * (1 + k / 100)) - 1) * 100
+        net_acilis = (acilis * (1 - k / 100) / (al * (1 + k / 100)) - 1) * 100
+        satir.append(dict(tarih=r.tarih, hisse=r.hisse, al=al, sat=sat, nasil=nasil, net=net, net_acilis=net_acilis))
+    S = pd.DataFrame(satir)
+    if S.empty:
+        print("Sonuçlanmış işlem yok (ilk liste ertesi gün 13:00'ten sonra sonuçlanır).")
+        return
+    print("=" * 62)
+    print(" KÂĞIT ÜZERİNDE SONUÇLAR (komisyon 0, kayma dahil)")
+    print("=" * 62)
+    son_gunler = sorted(S.tarih.unique())[-3:]
+    for t, grp in S[S.tarih.isin(son_gunler)].groupby("tarih"):
+        print(f" {t}: ortalama {grp.net.mean():+.2f}%   ({len(grp)} hisse, {int((grp.net < 0).sum())} zararlı)")
+        for _, x in grp.iterrows():
+            print(f"     {x.hisse:<7} al {x.al:>9.2f}  sat {x.sat:>9.2f}  {x.net:+6.2f}%   {x.nasil}")
+    G = S.groupby("tarih").net.mean()
+    print("-" * 62)
+    print(" (Detay: son 3 gün. Tüm geçmiş: veri_gece/kagit_sonuclar.csv)")
+    print(f" Gece sayısı: {len(G)}   artı: {(G > 0).sum()}   eksi: {(G <= 0).sum()}")
+    print(f" İşlem başına ortalama: {S.net.mean():+.3f}%   zararlı işlem oranı: %{(S.net < 0).mean() * 100:.0f}")
+    print(f" (Karşılaştırma - sadece açılışta satsaydık: {S.net_acilis.mean():+.3f}%, zararlı %{(S.net_acilis < 0).mean() * 100:.0f})")
+    toplam = (S.groupby("tarih").net.sum() / AYAR["hisse_sayisi"]).sum()
+    print(f" Portföye göre toplam: {toplam:+.2f}%  ≈ {AYAR['portfoy'] * toplam / 100:+,.0f} TL")
+    print(" Beklenti (geçmiş test): işlem başına +%0,25 civarı, zararlı işlem ~%25")
+    print("=" * 62)
+    S.to_csv(os.path.join(KLASOR, "kagit_sonuclar.csv"), index=False)
+
+
+def eposta_gonder(konu, metin):
+    adres, sifre = os.environ.get("GMAIL_ADRES"), os.environ.get("GMAIL_SIFRE")
+    alici = os.environ.get("ALICI") or adres
+    if not adres or not sifre:
+        print("(E-posta ayarı yok, sadece ekrana yazıldı)")
+        return
+    import smtplib, html
+    from email.mime.text import MIMEText
+    govde = "<pre style='font-family:Consolas,monospace;font-size:13px'>" + html.escape(metin) + "</pre>"
+    m = MIMEText(govde, "html", "utf-8")
+    m["Subject"], m["From"], m["To"] = konu, adres, alici
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as s:
+        s.login(adres, sifre.replace(" ", ""))
+        s.send_message(m)
+    print("E-posta gönderildi:", alici)
+
+
+def calistir_ve_gonder(fonk, konu):
+    import io, contextlib, traceback
+    tampon = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(tampon):
+            fonk()
+    except Exception:
+        tampon.write("\nHATA:\n" + traceback.format_exc())
+        konu = "HATA - " + konu
+    metin = tampon.getvalue()
+    print(metin)
+    eposta_gonder(konu, metin)
+
+
+if __name__ == "__main__":
+    mod = sys.argv[1] if len(sys.argv) > 1 else "liste"
+    bugun = date.today().strftime("%d.%m.%Y")
+    if mod == "sonuc":
+        calistir_ve_gonder(sonuc, f"Gece robotu - sonuçlar {bugun}")
+    else:
+        if datetime.now().weekday() >= 5:
+            print("Hafta sonu, liste yok.")
+        else:
+            calistir_ve_gonder(liste, f"Gece robotu - akşam listesi {bugun}")
