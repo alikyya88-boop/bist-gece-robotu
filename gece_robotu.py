@@ -9,7 +9,7 @@ Her işlem günü:
 Kurallar:
   - BIST Tüm içinden son 20 günde TL hacmi en yüksek 150 hisse
   - Balon hisseler yok: son 1 yılda %150'den, son 6 ayda %90'dan fazla yükselenler çıkar
-  - Spekülatif hisseler yok: son 60 günde 5'ten fazla tavan/taban olanlar çıkar
+  - Spekülatif hisseler yok: son 60 günde 3.ten fazla tavan/taban olanlar çıkar
   - Bugün %9,5 ve üstü yükselen (tavana yakın) hisseler çıkar
   - Bugün %1'den az yükselenler, hacmi normalin altında olanlar ve 20 günlük ortalamanın altındakiler çıkar
   - Kalanlar arasından bugün en çok yükselen 10 hisse
@@ -26,11 +26,11 @@ AYAR = {
     "portfoy": 30000,        # TL — kendi paranla değiştir
     "hisse_sayisi": 10,
     "likit_sayi": 150,
-    "limit_gun_max": 5,      # son 60 günde en fazla kaç kez tavan/taban olmuş olabilir (spekülatif hisse filtresi)
+    "limit_gun_max": 3,      # son 60 günde en fazla kaç kez tavan/taban olmuş olabilir (spekülatif hisse filtresi)
     "tavan_sinir": 9.5,      # bugün bundan fazla yükselen alınmaz
     "balon_1yil": 150,       # son 250 gün getirisi % üst sınırı
     "balon_6ay": 90,         # son 120 gün getirisi % üst sınırı
-    "hacim_min": 0.8,        # GitHub sürümü ~17:35'te çalışır (veri 15 dk gecikmeli), gün bitmediği için 0.8
+    "hacim_min": 0.8,        # 17:00 sonrası çalışırsa; 17:00 öncesi otomatik 0.7 (gün bitmediği için)
     "ort20_ustu": True,      # fiyat 20 günlük ortalamanın üstünde olmalı
     "min_yukselis": 1.0,     # bugün en az bu kadar % yükselmiş olmalı
     "kayma": 0.05,           # kâğıt takipte alış ve satışta varsayılan kayma %
@@ -141,8 +141,6 @@ def liste():
     if simdi.weekday() >= 5:
         print("Bugün hafta sonu, borsa kapalı.")
         return
-    if simdi.hour < 17 or (simdi.hour == 17 and simdi.minute < 30):
-        print("UYARI: Liste 17:45 sonrası için tasarlandı. Şu an erken; fiyatlar değişebilir.\n")
 
     semboller = liste_al(bp)
     gecmis_guncelle(bp, semboller)
@@ -157,6 +155,8 @@ def liste():
         return
     tavan = A[A.degisim >= AYAR["tavan_sinir"]]
     A = A[A.degisim < AYAR["tavan_sinir"]]
+    if simdi.hour < 17:
+        AYAR["hacim_min"] = 0.7
     zayif = A[(A.hacim_kat < AYAR["hacim_min"]) | ((A.ort20_fark < 0) & AYAR["ort20_ustu"])
               | (A.degisim <= AYAR["min_yukselis"])]
     print(f"Elenen: bugün %{AYAR['min_yukselis']:.0f}'den az yükselen {int((A.degisim <= AYAR['min_yukselis']).sum())}, "
@@ -326,7 +326,19 @@ if __name__ == "__main__":
     if mod == "sonuc":
         calistir_ve_gonder(sonuc, f"Gece robotu - sonuçlar {bugun}")
     else:
-        if datetime.now().weekday() >= 5:
+        simdi = datetime.now()
+        isaret = os.path.join(KLASOR, f"gonderildi_{date.today():%Y%m%d}.txt")
+        if simdi.weekday() >= 5:
             print("Hafta sonu, liste yok.")
+        elif os.path.exists(isaret):
+            print("Bugünün listesi daha önceki bir çalışmada gönderildi, tekrar gönderilmiyor.")
         else:
-            calistir_ve_gonder(liste, f"Gece robotu - akşam listesi {bugun}")
+            dk = simdi.hour * 60 + simdi.minute
+            if dk >= 18 * 60 + 5:
+                konu = f"GEÇ KALDI - ALIM YAPMA (seans kapandı) - liste {bugun}"
+            else:
+                konu = f"Gece robotu - akşam listesi {bugun} ({simdi:%H:%M})"
+            calistir_ve_gonder(liste, konu)
+            os.makedirs(KLASOR, exist_ok=True)
+            with open(isaret, "w") as f:
+                f.write(simdi.isoformat())
