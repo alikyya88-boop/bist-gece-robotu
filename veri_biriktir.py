@@ -1,4 +1,4 @@
-"""1 ve 5 dakikalık veri biriktirici (GitHub sürümü).
+"""1, 5, 15 dakikalık ve 1 saatlik veri biriktirici (GitHub sürümü).
 Likit hisseler (gece robotunun havuzu) + XU100 + XU030 için son birkaç günün mumlarını indirir,
 her gün için tek bir sıkıştırılmış dosya yazar:  veri_arsiv/1dk/2026-12-11.csv.gz
 Var olan gün dosyalarına dokunmaz; eksik günleri (kaynak verdiği sürece) tamamlar.
@@ -10,7 +10,12 @@ from datetime import datetime
 import pandas as pd
 
 ARSIV = "veri_arsiv"
-ARALIKLAR = {"1dk": ("1m", ["5d", "1d"]), "5dk": ("5m", ["1mo", "5d"])}
+ARALIKLAR = {
+    "1dk": ("1m", ["7d", "5d", "1d"]),
+    "5dk": ("5m", ["3mo", "2mo", "1mo", "5d"]),
+    "15dk": ("15m", ["1y", "6mo", "3mo", "1mo"]),
+    "1saat": ("1h", ["2y", "1y", "6mo"]),
+}
 
 
 def semboller():
