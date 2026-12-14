@@ -122,11 +122,16 @@ def hisse_temel(isy, s, fiyat):
         except Exception:
             pass
     isim = " ".join(map(str, df.index))
-    if "I. MEVDUAT" in isim:
-        tip = "banka"
-        ozk, nk = _kalem(df, r"^XVI\. ÖZKAYNAKLAR"), _kalem(df, r"^XXIII\. NET DÖNEM KARI")
-        serm = _kalem(df, r"^16\.1 Ödenmiş Sermaye")
-        r.update(kredi_mevduat=_kalem(df, r"^VI\. KREDİLER")[son] / _kalem(df, r"^I\. MEVDUAT")[son])
+    if "I. MEVDUAT" in isim or "I. TOPLANAN FONLAR" in isim:
+        tip = "banka"   # katılım bankaları "toplanan fonlar" kullanır
+        ozk = _kalem(df, r"^XVI\. ÖZKAYNAKLAR|^ÖZKAYNAK$")
+        nk = _kalem(df, r"^XXIII\. NET DÖNEM KARI")
+        if nk.isna().all():
+            nk = _kalem(df, r"NET DÖNEM KAR|Dönem Net Kar")
+        serm = _kalem(df, r"^1[46]\.1 Ödenmiş Sermaye")
+        fon = _kalem(df, r"^I\. (MEVDUAT|TOPLANAN FONLAR)")[son]
+        kred = _kalem(df, r"^VI\. KREDİLER")[son]
+        r.update(kredi_mevduat=kred / fon if fon and fon > 0 else np.nan)
     elif "Sigortacılık Teknik Karşılıkları" in isim:
         tip = "sigorta"
         ozk, nk = _kalem(df, r"^\s*Özsermaye Toplamı"), _kalem(df, r"^\s*F-Dönem Net Karı")
@@ -145,7 +150,11 @@ def hisse_temel(isy, s, fiyat):
                  netborc_ozk=netborc / ozk[son] if ozk[son] else np.nan,
                  netborc_varlik=netborc / _kalem(df, r"^TOPLAM VARLIKLAR")[son])
     nk_ttm = _ttm(nk, son, y, q)
-    mcap = fiyat * serm[son] if fiyat and serm[son] == serm[son] else r.get("isy_mcap")
+    isy_mcap = r.get("isy_mcap")
+    if isy_mcap and isy_mcap == isy_mcap and isy_mcap > 0:
+        mcap = float(isy_mcap)
+    else:
+        mcap = fiyat * serm[son] if fiyat and serm[son] == serm[son] else np.nan
     r.update(tip=tip, grup=grup, son_ceyrek=son, ozk=ozk[son], nk_ttm=nk_ttm, mcap=mcap,
              fk=mcap / nk_ttm if nk_ttm and nk_ttm > 0 else np.nan,
              pddd=mcap / ozk[son] if ozk[son] and ozk[son] > 0 else np.nan)
@@ -229,14 +238,39 @@ def degerlendir(r):
             sebep.append(f"net borç/özkaynak {r['netborc_ozk']:.2f}")
     elif tip == "gyo" and (r.get("netborc_varlik") or 0) > K["gyo_netborc_varlik_max"]:
         sebep.append(f"net borç/varlık {r['netborc_varlik']:.2f}")
-    elif tip == "banka" and (r.get("kredi_mevduat") or 0) > K["banka_kredi_mevduat_max"]:
-        sebep.append(f"kredi/mevduat {r['kredi_mevduat']:.2f}")
+    elif tip == "banka":
+        km = _sayi(r.get("kredi_mevduat"))
+        if not np.isfinite(km):
+            uyari.append("mevduatı yok (kalkınma/yatırım bankası): kredi/mevduat kriteri uygulanmadı")
+        elif km > K["banka_kredi_mevduat_max"]:
+            sebep.append(f"kredi/mevduat {km:.2f}")
     elif tip == "sigorta" and (r.get("teknik_ozk") or 0) > K["sigorta_teknik_ozk_max"]:
         sebep.append(f"teknik karşılık/özkaynak {r['teknik_ozk']:.1f}")
     return sebep, uyari
 
 
 # ---------------------------------------------------------------- pazar
+def _kap_pay_pazari(kap, s):
+    """KAP şirket sayfasında birden fazla pazar olabilir (ör. tahvil pazarı). Pay pazarını seçer."""
+    import re
+    try:
+        oid = kap.get_member_oid(s)
+        html = kap._client.get(f"{kap.COMPANY_INFO_URL}/{oid}", timeout=15).text if oid else ""
+        hepsi = [m.strip().upper() for m in re.findall(r'href="/tr/Pazarlar\?market=[^"]*">([^<]+)</a>', html)]
+        for anahtar in ("YILDIZ", "ANA PAZAR", "ALT PAZAR", "YAKIN İZLEME", "PİYASA ÖNCESİ", "GELİŞEN"):
+            for m in hepsi:
+                if anahtar in m:
+                    return m
+        if hepsi:
+            return hepsi[0]
+    except Exception:
+        pass
+    try:
+        return str((kap.get_company_details(s) or {}).get("market", "")).upper()
+    except Exception:
+        return ""
+
+
 def pazar_durumlari(semboller):
     """YILDIZ: BIST Yıldız endeksi üyeleri (güvenilir). Diğerleri KAP'tan: ANA / ALT / ... / belirsiz."""
     import borsapy as bp
@@ -259,10 +293,7 @@ def pazar_durumlari(semboller):
             continue
         pz = ""
         if kap:
-            try:
-                pz = str((kap.get_company_details(s) or {}).get("market", "")).upper()
-            except Exception:
-                pz = ""
+            pz = _kap_pay_pazari(kap, s)
             time.sleep(0.15)
         pz = pz or str(kayit.get(s, "")).upper()
         if "ANA PAZAR" in pz:
