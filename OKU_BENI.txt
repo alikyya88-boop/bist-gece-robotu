@@ -8,7 +8,7 @@ ZAMANLAR (hafta içi, Türkiye saati; GitHub 5-15 dk gecikebilir)
   ~18:40  1/5 dakikalık veri arşive eklenir (e-posta yok)
 
 ELLE ÇALIŞTIRMA (deneme için)
-  GitHub'da depo -> Actions -> "Gece Robotu" -> "Run workflow" -> mod: liste / sonuc / veri
+  GitHub'da depo -> Actions -> "Gece Robotu" -> "Run workflow" -> mod: liste / sonuc / veri / dolar
 
 KAYITLAR
   veri_gece/kagit_islemler.csv  : listeler
@@ -20,3 +20,13 @@ TEMEL KRİTERLER (kullanıcının kriterleri) - temel_robot.py
   -> veri_gece/temel.csv (her hissenin geçti/kaldı durumu, sebebi, uyarıları)
   Akşam listesi sadece temel kriterlerden geçen hisselerden seçer; e-postanın sonunda
   "TEMEL KRİTER RAPORU" bölümü vardır (tutarsızlıklar, eski bilançolar, pazarı belirsiz hisseler).
+
+1. KADEME - BORSA SİNYALİ (BIST100 Supertrend 14,3)
+  Her akşam e-postanın en üstünde AL veya SAT yazar (dünkü kapanışa göre).
+  SAT ise o gün ALIM YAPILMAZ; konu satırı "1. KADEME SAT - ALIM YOK" ile başlar.
+  Liste yine de bilgi için gelir ve kayda "kapi=SAT" olarak yazılır; sonuç e-postasında
+  "SAT günleri alınsaydı" satırı kapının işe yarayıp yaramadığını gösterir.
+
+DOLAR KURU
+  mod: dolar -> veri_gece/usdtry.csv (USD/TRY geçmişi) ve veri_gece/xu100_usd.csv (BIST100 dolar bazlı)
+  Her akşamki veri çalışması da bu dosyaları günceller.

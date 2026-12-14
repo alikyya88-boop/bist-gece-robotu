@@ -44,8 +44,48 @@ def temel_yenile(n=200):
         traceback.print_exc()
 
 
+def dolar_kaydet():
+    """USD/TRY günlük kur geçmişini veri_gece/usdtry.csv dosyasına yazar (eskisiyle birleştirir).
+    Ayrıca BIST100'ün dolar bazlı günlük değerini veri_gece/xu100_usd.csv dosyasına yazar."""
+    import borsapy as bp
+    os.makedirs("veri_gece", exist_ok=True)
+    yol = os.path.join("veri_gece", "usdtry.csv")
+    kur = None
+    for p in ["max", "10y", "5y", "2y", "1y", "1mo"]:
+        try:
+            d = bp.FX("USD").history(period=p)
+            if d is not None and not d.empty:
+                kur = d.copy()
+                break
+        except Exception as e:
+            print(f"USD/TRY ({p}) alınamadı: {e}")
+    if kur is None:
+        print("USD/TRY verisi alınamadı.")
+        return
+    kur.index = pd.Index(pd.Series(kur.index.astype(str)).str[:10].values, name="tarih")
+    if os.path.exists(yol):
+        eski = pd.read_csv(yol, index_col=0)
+        kur = pd.concat([eski[~eski.index.isin(kur.index)], kur]).sort_index()
+    kur.to_csv(yol, float_format="%.4f")
+    print(f"USD/TRY: {len(kur)} gün kaydedildi ({kur.index.min()} - {kur.index.max()}) -> {yol}")
+    try:
+        x = bp.Index("XU100").history(period="max", interval="1d")
+        x.index = pd.Index(pd.Series(x.index.astype(str)).str[:10].values, name="tarih")
+        kc = kur["Close"] if "Close" in kur.columns else kur.iloc[:, -1]
+        kc = kc[~kc.index.duplicated(keep="last")]
+        u = x[["Open", "High", "Low", "Close"]].div(kc.reindex(x.index).ffill(), axis=0).dropna()
+        u.to_csv(os.path.join("veri_gece", "xu100_usd.csv"), float_format="%.4f")
+        print(f"BIST100 dolar bazlı: {len(u)} gün -> veri_gece/xu100_usd.csv")
+    except Exception as e:
+        print("BIST100 dolar bazlı hesaplanamadı:", e)
+
+
 def main():
     import borsapy as bp
+    try:
+        dolar_kaydet()
+    except Exception as e:
+        print("Dolar kaydı hatası:", e)
     temel_yenile()
     liste = semboller()
     print(f"{len(liste)} sembol")

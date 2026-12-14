@@ -1,18 +1,15 @@
-"""GECE ROBOTU — "Günün yükselenlerini gece tut"
+"""GECE ROBOTU — 3 kademe
 
-Her işlem günü:
-  17:45-18:00  aksam_listesi.bat  -> 10 hisselik alış listesi
-  18:00-18:08  Midas kapanış seansında listeyi al (eşit tutar)
-  ertesi gün 09:40-09:55  Midas açılış seansında hepsini sat
-  istediğin zaman  sonuc_takip.bat -> kâğıt üzerindeki sonuçlar
+1. KADEME (borsa sinyali): BIST100 Supertrend(14,3), dünkü kapanışa göre.
+   AL  -> 2. kademeye geçilir.   SAT -> o gün ALIM YOK (liste sadece bilgi için gelir).
+2. KADEME (temel kriterler): temel_robot.py — pazar, halka açıklık, F/K, PD/DD, özkaynak,
+   FD/FAVÖK, borçluluk, faktoring/spor hariç.
+3. KADEME (seçim): en likit 150 hisse içinden bugün %1-%9,5 yükselen, hacmi normalin
+   en az 0,8 katı, fiyatı 20 günlük ortalamanın üstünde olanlardan en çok yükselen 10 hisse.
 
-Kurallar:
-  - BIST Tüm içinden son 20 günde TL hacmi en yüksek 150 hisse
-  - Balon hisseler yok: son 1 yılda %150'den, son 6 ayda %90'dan fazla yükselenler çıkar
-  - Spekülatif hisseler yok: son 60 günde 3.ten fazla tavan/taban olanlar çıkar
-  - Bugün %9,5 ve üstü yükselen (tavana yakın) hisseler çıkar
-  - Bugün %1'den az yükselenler, hacmi normalin altında olanlar ve 20 günlük ortalamanın altındakiler çıkar
-  - Kalanlar arasından bugün en çok yükselen 10 hisse
+Alış: 18:00-18:05 kapanış seansı, tavan fiyattan limit.
+Satış: ertesi gün 09:40-09:55 alış +%0,2 limit; 13:00'te kalanı piyasadan.
+Modlar: liste / sonuc / veri / dolar (dolar: USD/TRY ve BIST100 dolar bazlı veriyi kaydeder)
 """
 import os
 import sys
@@ -188,6 +185,65 @@ def pazar_suz(semboller):
     return secilen
 
 
+def supertrend(D, n=14, k=3.0):
+    """Supertrend: 1 = AL (yükseliş), 0 = SAT. D: günlük Open/High/Low/Close."""
+    h, l, c = D.High.astype(float), D.Low.astype(float), D.Close.astype(float)
+    pc = c.shift()
+    tr = pd.concat([h - l, (h - pc).abs(), (l - pc).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1 / n, adjust=False).mean()
+    U = ((h + l) / 2 - k * atr).values
+    Dn = ((h + l) / 2 + k * atr).values
+    C = c.values
+    FU, FD, T = U.copy(), Dn.copy(), np.ones(len(C))
+    for i in range(1, len(C)):
+        FU[i] = max(U[i], FU[i - 1]) if C[i - 1] > FU[i - 1] else U[i]
+        FD[i] = min(Dn[i], FD[i - 1]) if C[i - 1] < FD[i - 1] else Dn[i]
+        T[i] = 1 if C[i] > FD[i - 1] else (0 if C[i] < FU[i - 1] else T[i - 1])
+    cizgi = np.where(T == 1, FU, FD)
+    return pd.DataFrame({"sinyal": T, "cizgi": cizgi, "kapanis": C}, index=D.index)
+
+
+SON_KAPI = {"durum": None}
+
+
+def piyasa_kapisi(bp):
+    """1. KADEME: BIST100 Supertrend(14,3), DÜNKÜ kapanışa göre. AL ise 2. kademeye geçilir, SAT ise alım yok.
+    Hesaplanamazsa güvenli tarafta kalır: SAT sayılır."""
+    try:
+        d = bp.Index("XU100").history(period="2y", interval="1d")
+        d.index = pd.to_datetime(pd.Series(d.index).astype(str).str[:10]).values
+        d = d[d.index < pd.Timestamp(date.today())]          # bugünkü mum kapanmadı, dünküne kadar
+        st = supertrend(d)
+        son = st.iloc[-1]
+        durum = "AL" if son.sinyal == 1 else "SAT"
+        degisim = st.sinyal.ne(st.sinyal.shift()).cumsum()
+        bas = st.index[degisim == degisim.iloc[-1]][0]
+        gun = int((degisim == degisim.iloc[-1]).sum())
+        uzak = (son.kapanis / son.cizgi - 1) * 100
+        return dict(durum=durum, tarih=st.index[-1], bas=bas, gun=gun, kapanis=son.kapanis, cizgi=son.cizgi, uzak=uzak)
+    except Exception as e:
+        return dict(durum="SAT", hata=str(e)[:200])
+
+
+def kapi_yaz(K):
+    print("=" * 58)
+    if "hata" in K:
+        print(" 1. KADEME — BORSA SİNYALİ: HESAPLANAMADI")
+        print(f"   ({K['hata']})")
+        print("   Güvenli tarafta kalınıyor: SAT sayıldı, BUGÜN ALIM YOK.")
+    else:
+        isim = "AL ✅" if K["durum"] == "AL" else "SAT ⛔"
+        print(f" 1. KADEME — BORSA SİNYALİ (BIST100 Supertrend 14,3): {isim}")
+        print(f"   {K['tarih']:%d.%m.%Y} kapanış {K['kapanis']:,.0f}  |  çizgi {K['cizgi']:,.0f}  |  fark %{K['uzak']:+.1f}")
+        print(f"   Bu sinyal {K['bas']:%d.%m.%Y}'den beri sürüyor ({K['gun']} işlem günü).")
+        if K["durum"] == "AL":
+            print("   → 2. kademeye geçildi.")
+        else:
+            print("   → BUGÜN ALIM YOK. Aşağıdaki liste sadece bilgi içindir, ALMA.")
+            print(f"   (BIST100 kapanışta {K['cizgi']:,.0f} üstüne çıkarsa yarın AL'a döner.)")
+    print("=" * 58)
+
+
 def liste():
     bp = bp_al()
     os.makedirs(KLASOR, exist_ok=True)
@@ -195,6 +251,10 @@ def liste():
     if simdi.weekday() >= 5:
         print("Bugün hafta sonu, borsa kapalı.")
         return
+
+    kapi = piyasa_kapisi(bp)
+    SON_KAPI["durum"] = kapi["durum"]
+    kapi_yaz(kapi)
 
     import temel_robot
     T, t_uyari = temel_robot.oku()
@@ -235,6 +295,8 @@ def liste():
     sec["tutar"] = sec.lot * sec.fiyat
 
     print("\n" + "=" * 58)
+    if kapi["durum"] != "AL":
+        print(" ⛔ 1. KADEME SAT — BU LİSTEYİ ALMA (sadece bilgi)")
     print(f" GECE LİSTESİ  {simdi:%d.%m.%Y %H:%M}   (hisse başı ~{tutar:,.0f} TL)")
     print("=" * 58)
     print(f" {'Hisse':<8}{'Bugün %':>8}{'Hacim':>7}{'Fiyat':>10}{'Lot':>7}{'Tutar TL':>11}")
@@ -247,17 +309,22 @@ def liste():
     if len(tavan):
         print(f" Tavana yakın olduğu için alınmayan: {', '.join(tavan.hisse)}")
     print("\n NE YAPACAKSIN:")
-    print("  1) 18:00-18:05 kapanış seansında TAVAN fiyattan limit alış gir (kapanış fiyatından dolar).")
-    print("     Midas'ta hissede 'brüt takas', 'tek fiyat' gibi TEDBİR uyarısı varsa O HİSSEYİ ALMA.")
-    print("  2) Yarın 09:40-09:55: her hisse için ALIŞ FİYATININ %0,2 ÜSTÜNE limit satış gir.")
-    print("     (Kârda açılırsa açılış fiyatından satılır; zararda açılırsa maliyetine dönünce satılır.)")
-    print("  3) Yarın 13:00: satılmayan kaldıysa emri iptal et, PİYASA emriyle sat.")
+    if kapi["durum"] != "AL":
+        print("  BUGÜN HİÇBİR ŞEY ALMA. (1. kademe SAT)")
+        print("  Elinde dünden kalan hisse varsa satış kuralı aynen geçerli:")
+        print("  09:40-09:55 alış +%0,2 limit satış, 13:00'te kalanı piyasadan sat.")
+    else:
+        print("  1) 18:00-18:05 kapanış seansında TAVAN fiyattan limit alış gir (kapanış fiyatından dolar).")
+        print("     Midas'ta hissede 'brüt takas', 'tek fiyat' gibi TEDBİR uyarısı varsa O HİSSEYİ ALMA.")
+        print("  2) Yarın 09:40-09:55: her hisse için ALIŞ FİYATININ %0,2 ÜSTÜNE limit satış gir.")
+        print("     (Kârda açılırsa açılış fiyatından satılır; zararda açılırsa maliyetine dönünce satılır.)")
+        print("  3) Yarın 13:00: satılmayan kaldıysa emri iptal et, PİYASA emriyle sat.")
     print("=" * 58)
     print("\nTEMEL KRİTER RAPORU")
     print(temel_rapor)
 
-    # kâğıt üzerinde takip kaydı
-    sec2 = sec.assign(tarih=date.today().isoformat())[["tarih", "hisse", "fiyat", "lot", "degisim"]]
+    # kâğıt üzerinde takip kaydı (kapi: o günün 1. kademe sinyali; SAT günleri toplam sonuca katılmaz)
+    sec2 = sec.assign(tarih=date.today().isoformat(), kapi=kapi["durum"])[["tarih", "hisse", "fiyat", "lot", "degisim", "kapi"]]
     if os.path.exists(KAYIT):
         eski = pd.read_csv(KAYIT)
         eski = eski[eski.tarih != date.today().isoformat()]   # aynı gün tekrar çalıştırılırsa son liste geçerli
@@ -329,7 +396,8 @@ def sonuc():
         k = AYAR["kayma"]
         net = (sat * (1 - k / 100) / (al * (1 + k / 100)) - 1) * 100
         net_acilis = (acilis * (1 - k / 100) / (al * (1 + k / 100)) - 1) * 100
-        satir.append(dict(tarih=r.tarih, hisse=r.hisse, al=al, sat=sat, nasil=nasil, net=net, net_acilis=net_acilis))
+        kp = r.kapi if "kapi" in K.columns and isinstance(r.kapi, str) else "AL"   # eski kayıtlar: kapı yoktu
+        satir.append(dict(tarih=r.tarih, hisse=r.hisse, al=al, sat=sat, nasil=nasil, net=net, net_acilis=net_acilis, kapi=kp))
     S = pd.DataFrame(satir)
     if S.empty:
         print("Sonuçlanmış işlem yok (ilk liste ertesi gün 13:00'ten sonra sonuçlanır).")
@@ -339,17 +407,28 @@ def sonuc():
     print("=" * 62)
     son_gunler = sorted(S.tarih.unique())[-3:]
     for t, grp in S[S.tarih.isin(son_gunler)].groupby("tarih"):
-        print(f" {t}: ortalama {grp.net.mean():+.2f}%   ({len(grp)} hisse, {int((grp.net < 0).sum())} zararlı)")
+        etiket = "" if grp.kapi.iloc[0] == "AL" else "   [1. kademe SAT — alınmadı, sadece bilgi]"
+        print(f" {t}: ortalama {grp.net.mean():+.2f}%   ({len(grp)} hisse, {int((grp.net < 0).sum())} zararlı){etiket}")
         for _, x in grp.iterrows():
             print(f"     {x.hisse:<7} al {x.al:>9.2f}  sat {x.sat:>9.2f}  {x.net:+6.2f}%   {x.nasil}")
-    G = S.groupby("tarih").net.mean()
+    A = S[S.kapi == "AL"]
+    B = S[S.kapi != "AL"]
     print("-" * 62)
     print(" (Detay: son 3 gün. Tüm geçmiş: veri_gece/kagit_sonuclar.csv)")
-    print(f" Gece sayısı: {len(G)}   artı: {(G > 0).sum()}   eksi: {(G <= 0).sum()}")
-    print(f" İşlem başına ortalama: {S.net.mean():+.3f}%   zararlı işlem oranı: %{(S.net < 0).mean() * 100:.0f}")
-    print(f" (Karşılaştırma - sadece açılışta satsaydık: {S.net_acilis.mean():+.3f}%, zararlı %{(S.net_acilis < 0).mean() * 100:.0f})")
-    toplam = (S.groupby("tarih").net.sum() / AYAR["hisse_sayisi"]).sum()
-    print(f" Portföye göre toplam: {toplam:+.2f}%  ≈ {AYAR['portfoy'] * toplam / 100:+,.0f} TL")
+    if len(A):
+        G = A.groupby("tarih").net.mean()
+        print(f" GERÇEKTEN ALINAN GECELER (1. kademe AL): {len(G)}   artı: {(G > 0).sum()}   eksi: {(G <= 0).sum()}")
+        print(f" İşlem başına ortalama: {A.net.mean():+.3f}%   zararlı işlem oranı: %{(A.net < 0).mean() * 100:.0f}")
+        print(f" (Karşılaştırma - sadece açılışta satsaydık: {A.net_acilis.mean():+.3f}%, zararlı %{(A.net_acilis < 0).mean() * 100:.0f})")
+        toplam = (A.groupby("tarih").net.sum() / AYAR["hisse_sayisi"]).sum()
+        print(f" Portföye göre toplam: {toplam:+.2f}%  ≈ {AYAR['portfoy'] * toplam / 100:+,.0f} TL")
+    else:
+        print(" Henüz 1. kademe AL gününde alınmış gece yok.")
+    if len(B):
+        GB = B.groupby("tarih").net.mean()
+        tb = (B.groupby("tarih").net.sum() / AYAR["hisse_sayisi"]).sum()
+        print(f" SAT günleri ({len(GB)} gece) alınsaydı: işlem başı {B.net.mean():+.3f}%, portföye toplam {tb:+.2f}%"
+              f"  → kapı {'işe yaradı' if tb < 0 else 'bu sefer kazanç kaçırttı'}")
     print(" Beklenti (geçmiş test): işlem başına +%0,25 civarı, zararlı işlem ~%25")
     print("=" * 62)
     S.to_csv(os.path.join(KLASOR, "kagit_sonuclar.csv"), index=False)
@@ -381,6 +460,8 @@ def calistir_ve_gonder(fonk, konu):
     except Exception:
         tampon.write("\nHATA:\n" + traceback.format_exc())
         konu = "HATA - " + konu
+    if SON_KAPI["durum"] == "SAT" and not konu.startswith("HATA"):
+        konu = "1. KADEME SAT - ALIM YOK - " + konu
     metin = tampon.getvalue()
     print(metin)
     eposta_gonder(konu, metin)
@@ -396,8 +477,11 @@ if __name__ == "__main__":
     elif mod == "veri":
         import veri_biriktir
         veri_biriktir.main()
+    elif mod == "dolar":
+        import veri_biriktir
+        veri_biriktir.dolar_kaydet()
     elif mod != "liste":
-        print(f"Bilinmeyen mod: {sys.argv[1]!r}. Geçerli modlar: liste / sonuc / veri")
+        print(f"Bilinmeyen mod: {sys.argv[1]!r}. Geçerli modlar: liste / sonuc / veri / dolar")
     else:
         simdi = datetime.now()
         isaret = os.path.join(KLASOR, f"gonderildi_{date.today():%Y%m%d}.txt")
