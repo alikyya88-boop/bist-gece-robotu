@@ -27,8 +27,26 @@ def semboller():
     return ["XU100", "XU030"] + s
 
 
+def temel_yenile(n=200):
+    """En likit n hisse için temel kriter verisini (bilanço, F/K, PD/DD, pazar...) yeniler."""
+    try:
+        import borsapy as bp
+        import gece_robotu
+        import temel_robot
+        hepsi = list(bp.Index("XUTUM").component_symbols)
+        gece_robotu.gecmis_guncelle(bp, hepsi)
+        L = gece_robotu.likidite(hepsi, n)
+        T = temel_robot.guncelle(L.hisse.tolist(), dict(zip(L.hisse, L.kapanis)))
+        print(temel_robot.rapor(T))
+    except Exception as e:
+        import traceback
+        print("Temel veri güncellenemedi:", e)
+        traceback.print_exc()
+
+
 def main():
     import borsapy as bp
+    temel_yenile()
     liste = semboller()
     print(f"{len(liste)} sembol")
     for ad, (aralik, donemler) in ARALIKLAR.items():

@@ -88,8 +88,8 @@ def gunluk_oku(s):
     return d.drop_duplicates("tarih").set_index("tarih").sort_index()
 
 
-def aday_havuzu(semboller):
-    """Dünkü kapanışa kadar olan veriyle likit ve balonsuz hisseler."""
+def likidite(semboller, n):
+    """Dünkü kapanışa kadar son 20 günde TL hacmi en yüksek n hisse ve son kapanışları."""
     bugun = pd.Timestamp(date.today())
     satir = []
     for s in semboller:
@@ -99,17 +99,12 @@ def aday_havuzu(semboller):
         d = d[d.index < bugun]                      # bugünün yarım mumunu kullanma
         if len(d) < 60:
             continue
-        c, v = d.Close, d.Volume
-        tlh = (c * v).tail(20).mean() / 1e6
-        r250 = (c.iloc[-1] / c.iloc[-251] - 1) * 100 if len(c) > 251 else 0
-        r120 = (c.iloc[-1] / c.iloc[-121] - 1) * 100 if len(c) > 121 else 0
-        deg = c.pct_change().abs().tail(60) * 100
-        lim60 = int(((deg >= 9.5) & (deg < 11)).sum())
-        satir.append(dict(hisse=s, tlh=tlh, r250=r250, r120=r120, lim60=lim60))
-    T = pd.DataFrame(satir).sort_values("tlh", ascending=False).head(AYAR["likit_sayi"])
-    balon = T[(T.r250 >= AYAR["balon_1yil"]) | (T.r120 >= AYAR["balon_6ay"]) | (T.lim60 > AYAR["limit_gun_max"])]
-    T = T[~T.hisse.isin(balon.hisse)]
-    return T, balon
+        satir.append(dict(hisse=s, tlh=(d.Close * d.Volume).tail(20).mean() / 1e6, kapanis=float(d.Close.iloc[-1])))
+    return pd.DataFrame(satir).sort_values("tlh", ascending=False).head(n)
+
+
+def aday_havuzu(semboller):
+    return likidite(semboller, AYAR["likit_sayi"])
 
 
 def anlik_degisim(bp, semboller):
@@ -134,6 +129,65 @@ def anlik_degisim(bp, semboller):
     return pd.DataFrame(satir)
 
 
+ISTENEN_PAZARLAR = ("YILDIZ", "ANA PAZAR", "ALT PAZAR")
+# KAP bazı hisselerde (ör. tahvili olan bankalar) tahvil pazarını döndürüyor; bu yüzden sadece
+# açıkça istenmeyen pay pazarları elenir, diğerleri BIST Tüm üyesi olduğu için geçer.
+ISTENMEYEN_PAZARLAR = ("YAKIN İZLEME", "PİYASA ÖNCESİ", "NİTELİKLİ YATIRIMCI İŞLEM", "GELİŞEN İŞLETMELER")
+PAZAR_DOSYA = os.path.join(KLASOR, "pazar.csv")
+
+
+def pazar_guncelle(semboller, gun=7, en_fazla=40):
+    """Her hissenin pazarını KAP'tan alır, 7 günden eski kayıtları yeniler.
+    KAP'a ulaşılamazsa son bilinen pazar kullanılır. Pazar değişikliklerini yazar."""
+    kayit = pd.DataFrame(columns=["pazar", "tarih"])
+    if os.path.exists(PAZAR_DOSYA):
+        kayit = pd.read_csv(PAZAR_DOSYA, index_col=0, keep_default_na=False)
+    bugun = pd.Timestamp(date.today())
+    eski = [s for s in semboller if s not in kayit.index or not kayit.loc[s, "pazar"]
+            or (bugun - pd.Timestamp(kayit.loc[s, "tarih"])).days >= gun][:en_fazla]
+    degisen, hata = [], 0
+    if eski:
+        try:
+            from borsapy._providers.kap import get_kap_provider
+            kap = get_kap_provider()
+        except Exception:
+            kap = None
+        for s in eski:
+            try:
+                pz = str((kap.get_company_details(s) or {}).get("market", "")).upper() if kap else ""
+            except Exception:
+                pz = ""
+            if not pz:
+                hata += 1
+                continue
+            onceki = kayit.loc[s, "pazar"] if s in kayit.index else ""
+            if onceki and onceki != pz:
+                degisen.append(f"{s}: {onceki} -> {pz}")
+            kayit.loc[s, ["pazar", "tarih"]] = [pz, bugun.strftime("%Y-%m-%d")]
+            time.sleep(0.2)
+        kayit.to_csv(PAZAR_DOSYA)
+    print(f"Pazar bilgisi: {len(eski)} hisse kontrol edildi"
+          + (f", {hata} hisseye KAP'tan ulaşılamadı (son bilinen pazar kullanıldı)" if hata else ""))
+    if degisen:
+        print("PAZAR DEĞİŞİKLİĞİ: " + "; ".join(degisen))
+    return kayit
+
+
+def pazar_suz(semboller):
+    kayit = pazar_guncelle(semboller)
+    pz = {s: str(kayit.loc[s, "pazar"]).upper() if s in kayit.index else "" for s in semboller}
+    bilinmeyen = [s for s in semboller if not pz[s]]
+    if len(bilinmeyen) > 0.3 * len(semboller):
+        print(f"UYARI: {len(bilinmeyen)} hissenin pazarı bilinmiyor; pazar filtresi bu çalışmada uygulanmadı.")
+        return semboller
+    secilen = [s for s in semboller if not any(p in pz[s] for p in ISTENMEYEN_PAZARLAR)]
+    disari = [s for s in semboller if pz[s] and s not in secilen]
+    print(f"Pazar filtresinden geçen: {len(secilen)} hisse"
+          + (f" | diğer pazar (çıkarıldı): {len(disari)}" if disari else "")
+          + (f" | pazarı bilinmeyen (geçti): {len(bilinmeyen)}" if bilinmeyen else ""))
+    return secilen
+
+
 def liste():
     bp = bp_al()
     os.makedirs(KLASOR, exist_ok=True)
@@ -142,17 +196,27 @@ def liste():
         print("Bugün hafta sonu, borsa kapalı.")
         return
 
+    import temel_robot
+    T, t_uyari = temel_robot.oku()
+    if t_uyari:
+        print(t_uyari)
+    if T is None:
+        print("Temel kriter verisi olmadan liste üretilmedi. ALIM YAPMA.")
+        return
     semboller = liste_al(bp)
     gecmis_guncelle(bp, semboller)
-    havuz, balon = aday_havuzu(semboller)
+    havuz = aday_havuzu(semboller)
     havuz[["hisse"]].to_csv(os.path.join(KLASOR, "likit_liste.csv"), index=False)
-    print(f"Likit {AYAR['likit_sayi']} hisse içinden balon/spekülatif olduğu için çıkarılan {len(balon)} hisse: "
-          f"{', '.join(balon.hisse) if len(balon) else 'yok'}")
-    print(f"{len(havuz)} hissenin güncel fiyatı alınıyor (15 dk gecikmeli)...")
+    print(f"En likit {len(havuz)} hissenin güncel fiyatı alınıyor (15 dk gecikmeli)...")
     A = anlik_degisim(bp, havuz.hisse.tolist())
     if A.empty:
         print("Bugün için fiyat gelmedi (tatil olabilir). Alım yok.")
         return
+    gecen = set(T[T.gecti].hisse)
+    yukselen = A[(A.degisim > AYAR["min_yukselis"]) & (A.degisim < AYAR["tavan_sinir"])].sort_values("degisim", ascending=False)
+    temel_rapor = temel_robot.rapor(T, adaylar=[h for h in yukselen.hisse if h not in gecen])
+    A = A[A.hisse.isin(gecen)]
+    print(f"Temel kriterlerden geçen likit hisse: {len(A)}")
     tavan = A[A.degisim >= AYAR["tavan_sinir"]]
     A = A[A.degisim < AYAR["tavan_sinir"]]
     if simdi.hour < 17:
@@ -189,6 +253,8 @@ def liste():
     print("     (Kârda açılırsa açılış fiyatından satılır; zararda açılırsa maliyetine dönünce satılır.)")
     print("  3) Yarın 13:00: satılmayan kaldıysa emri iptal et, PİYASA emriyle sat.")
     print("=" * 58)
+    print("\nTEMEL KRİTER RAPORU")
+    print(temel_rapor)
 
     # kâğıt üzerinde takip kaydı
     sec2 = sec.assign(tarih=date.today().isoformat())[["tarih", "hisse", "fiyat", "lot", "degisim"]]
@@ -322,20 +388,35 @@ def calistir_ve_gonder(fonk, konu):
 
 if __name__ == "__main__":
     mod = sys.argv[1] if len(sys.argv) > 1 else "liste"
+    # "VERİ", "Veri", "LİSTE" gibi yazımları da kabul et (Türkçe büyük İ dahil)
+    mod = mod.casefold().replace("i\u0307", "i").strip()
     bugun = date.today().strftime("%d.%m.%Y")
-    if mod == "sonuc":
+    if mod == "sonuc" or mod == "sonuç":
         calistir_ve_gonder(sonuc, f"Gece robotu - sonuçlar {bugun}")
+    elif mod == "veri":
+        import veri_biriktir
+        veri_biriktir.main()
+    elif mod != "liste":
+        print(f"Bilinmeyen mod: {sys.argv[1]!r}. Geçerli modlar: liste / sonuc / veri")
     else:
         simdi = datetime.now()
         isaret = os.path.join(KLASOR, f"gonderildi_{date.today():%Y%m%d}.txt")
+        onceden = False
+        if os.path.exists(isaret):
+            try:
+                onceden = datetime.fromisoformat(open(isaret).read().strip()).hour >= 16
+            except Exception:
+                onceden = True
         if simdi.weekday() >= 5:
             print("Hafta sonu, liste yok.")
-        elif os.path.exists(isaret):
+        elif onceden:
             print("Bugünün listesi daha önceki bir çalışmada gönderildi, tekrar gönderilmiyor.")
         else:
             dk = simdi.hour * 60 + simdi.minute
             if dk >= 18 * 60 + 5:
                 konu = f"GEÇ KALDI - ALIM YAPMA (seans kapandı) - liste {bugun}"
+            elif simdi.hour < 16:
+                konu = f"DENEME (seans saati değil) - liste {bugun} ({simdi:%H:%M})"
             else:
                 konu = f"Gece robotu - akşam listesi {bugun} ({simdi:%H:%M})"
             calistir_ve_gonder(liste, konu)
