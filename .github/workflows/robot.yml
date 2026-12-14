@@ -2,15 +2,15 @@ name: Gece Robotu
 
 on:
   schedule:
-    - cron: "37 10 * * 1-5"
-    - cron: "43 13 * * 1-5"
-    - cron: "7 14 * * 1-5"
-    - cron: "23 14 * * 1-5"
-    - cron: "47 15 * * 1-5"
+    - cron: "37 10 * * 1-5"   # 13:37 TR  -> dünkü listenin sonucu
+    - cron: "43 13 * * 1-5"   # 16:43 TR  -> akşam listesi (1. deneme)
+    - cron: "7 14 * * 1-5"    # 17:07 TR  -> akşam listesi (2. deneme; ilki gönderdiyse atlar)
+    - cron: "23 14 * * 1-5"   # 17:23 TR  -> akşam listesi (3. deneme)
+    - cron: "47 15 * * 1-5"   # 18:47 TR  -> 1/5 dakikalık veri arşivi
   workflow_dispatch:
     inputs:
       mod:
-        description: "liste / sonuc / veri"
+        description: "liste / sonuc / veri / dolar"
         required: true
         default: "liste"
 
@@ -24,7 +24,7 @@ concurrency:
 jobs:
   calis:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     env:
       TZ: Europe/Istanbul
       PYTHONUNBUFFERED: "1"
@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Hangi is?
+      - name: Hangi iş?
         id: mod
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -50,18 +50,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Paketler
         run: pip install borsapy pandas numpy
 
-      - name: Gecmis veri onbellegi
+      - name: Geçmiş veri önbelleği
         uses: actions/cache@v4
         with:
           path: veri_gece/gunluk
           key: gunluk-${{ github.run_id }}
           restore-keys: gunluk-
 
-      - name: Calistir
+      - name: Çalıştır
+        timeout-minutes: 130
+        continue-on-error: true
         run: |
           if [ "${{ steps.mod.outputs.mod }}" = "veri" ]; then
             python veri_biriktir.py
@@ -69,11 +72,11 @@ jobs:
             python gece_robotu.py ${{ steps.mod.outputs.mod }}
           fi
 
-      - name: Kayitlari depoya yaz
+      - name: Kayıtları depoya yaz
+        if: always()
         run: |
           git config user.name "gece-robotu"
           git config user.email "robot@users.noreply.github.com"
-          printf 'veri_gece/gunluk/\n__pycache__/\n' > .gitignore
           git add -A
           git diff --cached --quiet || git commit -m "${{ steps.mod.outputs.mod }} $(date +%F)"
           git pull --rebase --autostash || true
