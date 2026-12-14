@@ -24,7 +24,7 @@ concurrency:
 jobs:
   calis:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       TZ: Europe/Istanbul
       PYTHONUNBUFFERED: "1"
