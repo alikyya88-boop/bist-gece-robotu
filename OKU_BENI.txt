@@ -30,3 +30,10 @@ TEMEL KRİTERLER (kullanıcının kriterleri) - temel_robot.py
 DOLAR KURU
   mod: dolar -> veri_gece/usdtry.csv (USD/TRY geçmişi) ve veri_gece/xu100_usd.csv (BIST100 dolar bazlı)
   Her akşamki veri çalışması da bu dosyaları günceller.
+
+3. KADEME (15.12.2026 güncellemesi)
+  En likit 150 hisse, temel kriterlerden geçen, bugün %0-%9,5 yükselen, hacmi normalin 0,8 katı üstü,
+  fiyatı 20 günlük ortalamanın üstünde olanlar. Sıralama: bugünkü yükseliş sırası + oynaklık (ATR) sırası.
+  En iyi 5 hisse (hisse başı portföyün 1/5'i).
+  Satış: ertesi gün 09:40-09:55 alış fiyatı +%0,5 limit; 13:00'te kalanı piyasadan.
+  Eski kayıtlar (10 hisse, +%0,2) sonuç hesabında kendi kurallarıyla değerlendirilir.
