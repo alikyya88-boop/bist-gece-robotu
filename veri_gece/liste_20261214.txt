@@ -1,0 +1,2 @@
+hisse  fiyat   dun  degisim  hacim_kat  ort20_fark  lot  tutar
+ALTNY  10.65 10.23 4.105572   1.076132    3.027958  256 2726.4
