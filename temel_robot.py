@@ -91,10 +91,16 @@ def hisse_temel(isy, s, fiyat):
     """İki kaynaktan temel değerleri döndürür (sözlük)."""
     r = {"hisse": s, "guncelleme": date.today().isoformat()}
     # KAYNAK 1: İş Yatırım şirket kartı
-    try:
-        m = isy.get_company_metrics(s)
-    except Exception:
-        m = {}
+    m = {}
+    for bekle in (0, 3, 8):   # bağlantı/geç cevap hatasında 2 kez daha dene
+        if bekle:
+            time.sleep(bekle)
+        try:
+            m = isy.get_company_metrics(s) or {}
+        except Exception:
+            m = {}
+        if m.get("free_float") is not None:
+            break
     r.update(isy_fk=m.get("pe_ratio"), isy_pddd=m.get("pb_ratio"), isy_fdfavok=m.get("ev_ebitda"),
              halka=m.get("free_float"), isy_mcap=m.get("market_cap"))
     # KAYNAK 2: bilanço
@@ -310,18 +316,23 @@ def pazar_durumlari(semboller):
 
 
 # ---------------------------------------------------------------- ana işlem
-def guncelle(semboller, fiyatlar):
-    """veri işinde çağrılır. semboller: likit hisseler; fiyatlar: {hisse: son kapanış}."""
+def guncelle(semboller, fiyatlar, dosya=None):
+    """veri işinde çağrılır. semboller: likit hisseler; fiyatlar: {hisse: son kapanış}. dosya: farklı çıktı dosyası."""
     from borsapy._providers.isyatirim import get_isyatirim_provider
     isy = get_isyatirim_provider()
     pazar, yildiz_sayi = pazar_durumlari(semboller)
-    satir, hata = [], 0
+    eski_halka = _son_bilinen_halka()
+    satir, hata, doldurulan = [], 0, []
     for s in semboller:
         try:
             r = hisse_temel(isy, s, fiyatlar.get(s))
         except Exception as e:
             r = {"hisse": s, "tip": "hata", "guncelleme": date.today().isoformat(), "hata": str(e)[:100]}
             hata += 1
+        h = r.get("halka")
+        if (h is None or not np.isfinite(float(h))) and s in eski_halka:
+            r["halka"], r["halka_kaynak"] = eski_halka[s], "önceki kayıt"   # halka açıklık günden güne değişmez
+            doldurulan.append(s)
         r["pazar_durum"] = pazar.get(s, "belirsiz")
         if r.get("tip") == "hata":
             sebep, uyari = ["veri alınamadı"], []
@@ -334,10 +345,58 @@ def guncelle(semboller, fiyatlar):
         time.sleep(0.2)
     T = pd.DataFrame(satir)
     os.makedirs(KLASOR, exist_ok=True)
-    T.to_csv(TEMEL_DOSYA, index=False)
+    T.to_csv(dosya or TEMEL_DOSYA, index=False)
     print(f"Temel veri güncellendi: {len(T)} hisse | geçen {int(T.gecti.sum())} | elenen {int((~T.gecti).sum())}"
           f" | hata {hata} | BIST Yıldız endeksi üyesi {yildiz_sayi}")
+    if doldurulan:
+        print("Halka açıklık bugün alınamadı, son bilinen değer kullanıldı: " + ", ".join(doldurulan))
     return T
+
+
+def _son_bilinen_halka():
+    """Önceki temel dosyalarından her hissenin son bilinen halka açıklık değeri."""
+    out = {}
+    for yol in (os.path.join(KLASOR, "temel_tum.csv"), TEMEL_DOSYA):   # sonraki dosya öncekinin üzerine yazar
+        try:
+            T = pd.read_csv(yol)
+            T = T[pd.to_numeric(T.get("halka"), errors="coerce").notna()]
+            out.update(dict(zip(T.hisse, pd.to_numeric(T.halka))))
+        except Exception:
+            pass
+    return out
+
+
+def okunur_tablo(T):
+    """Excel'de açılacak sade tablo: her hisse için GEÇTİ/KALDI ve nedeni."""
+    def f(x, n=1):
+        try:
+            x = float(x)
+            return round(x, n) if np.isfinite(x) else ""
+        except Exception:
+            return ""
+    tipad = {"sanayi": "Sanayi/Hizmet", "gyo": "GYO", "banka": "Banka", "sigorta": "Sigorta", "veri_yok": "Veri yok (faktoring/leasing vb.)", "hata": "Hata"}
+    O = pd.DataFrame({
+        "Hisse": T.hisse,
+        "Sonuç": np.where(T.gecti, "GEÇTİ", "KALDI"),
+        "Kalma nedeni": T.get("sebep", ""),
+        "Uyarı": T.get("uyari", ""),
+        "Pazar": T.get("pazar_durum", ""),
+        "Şirket tipi": T.get("tip", "").map(lambda t: tipad.get(t, t)),
+        "Son bilanço": T.get("son_ceyrek", ""),
+        "Halka açıklık %": [f(x, 1) for x in T.get("halka", [])],
+        "F/K": [f(x) for x in T.get("fk", [])],
+        "F/K (İş Yatırım)": [f(x) for x in T.get("isy_fk", [])],
+        "PD/DD": [f(x, 2) for x in T.get("pddd", [])],
+        "PD/DD (İş Yatırım)": [f(x, 2) for x in T.get("isy_pddd", [])],
+        "FD/FAVÖK": [f(x) for x in T.get("fdfavok", [])],
+        "Net borç/FAVÖK": [f(x, 2) if t == "sanayi" else "" for x, t in zip(T.get("netborc_favok", []), T.get("tip", []))],
+        "Net borç/Özkaynak": [f(x, 2) if t == "sanayi" else "" for x, t in zip(T.get("netborc_ozk", []), T.get("tip", []))],
+        "Net borç/Varlık (GYO)": [f(x, 2) if t == "gyo" else "" for x, t in zip(T.get("netborc_varlik", []), T.get("tip", []))],
+        "Kredi/Mevduat (Banka)": [f(x, 2) for x in T.get("kredi_mevduat", [])],
+        "Teknik karş./Özkaynak (Sigorta)": [f(x, 2) for x in T.get("teknik_ozk", [])],
+        "Güncelleme": T.get("guncelleme", ""),
+    })
+    return O.sort_values(["Sonuç", "Hisse"], ascending=[False, True])
 
 
 def oku():
