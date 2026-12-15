@@ -38,10 +38,39 @@ def temel_yenile(n=200):
         L = gece_robotu.likidite(hepsi, n)
         T = temel_robot.guncelle(L.hisse.tolist(), dict(zip(L.hisse, L.kapanis)))
         print(temel_robot.rapor(T))
+        # Günlük kopya: 2. kademe analizleri için temel verinin geçmişi (gün başına ~60 KB)
+        arsiv = os.path.join("veri_gece", "temel_arsiv")
+        os.makedirs(arsiv, exist_ok=True)
+        T.to_csv(os.path.join(arsiv, f"temel_{datetime.now():%Y%m%d}.csv.gz"), index=False, compression="gzip")
     except Exception as e:
         import traceback
         print("Temel veri güncellenemedi:", e)
         traceback.print_exc()
+
+
+def temel_tum():
+    """BIST'teki TÜM hisseler için 2. kademe (temel kriter) değerlendirmesi.
+    Çıktı: veri_gece/temel_tum.csv (ham) ve veri_gece/temel_tum_tablo.csv (Excel'de açılır, Türkçe başlıklı)."""
+    import borsapy as bp
+    import gece_robotu
+    import temel_robot
+    hepsi = sorted(set(bp.Index("XUTUM").component_symbols))
+    print(f"BIST Tüm: {len(hepsi)} hisse değerlendirilecek (yaklaşık {len(hepsi) * 4 // 60} dakika)...")
+    gece_robotu.gecmis_guncelle(bp, hepsi)
+    L = gece_robotu.likidite(hepsi, 100000)
+    fiyat = dict(zip(L.hisse, L.kapanis))
+    T = temel_robot.guncelle(hepsi, fiyat, dosya=os.path.join("veri_gece", "temel_tum.csv"))
+    O = temel_robot.okunur_tablo(T)
+    O.to_csv(os.path.join("veri_gece", "temel_tum_tablo.csv"), index=False, encoding="utf-8-sig", sep=";")
+    print(f"\nGEÇEN: {int(T.gecti.sum())}   KALAN: {int((~T.gecti).sum())}")
+    print("Tam liste: veri_gece/temel_tum_tablo.csv (Excel ile açılır)")
+    print("\nGEÇEN HİSSELER:\n" + ", ".join(sorted(T[T.gecti].hisse)))
+    from collections import Counter
+    c = Counter()
+    for x in T[~T.gecti].sebep.fillna(""):
+        for k in [y.split(" ")[0] + (" " + y.split(" ")[1] if len(y.split(" ")) > 1 and y.split(" ")[1] in ("borç/FAVÖK", "borç/özkaynak", "borç/varlık", "açıklık", "yok", "bilanço") else "") for y in x.split("; ") if y]:
+            c[k] += 1
+    print("\nEN SIK KALMA NEDENLERİ: " + ", ".join(f"{k} ({v})" for k, v in c.most_common(12)))
 
 
 def dolar_kaydet():
