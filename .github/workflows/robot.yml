@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       mod:
-        description: "liste / sonuc / veri / dolar"
+        description: "liste / sonuc / veri / dolar / temel / haftalik / haftalik_sabah"
         required: true
         default: "liste"
 
@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: gece-robotu
+  group: ${{ startsWith(github.event.inputs.mod, 'haftalik') && 'haftalik-robotu' || 'gece-robotu' }}
   cancel-in-progress: false
 
 jobs:
@@ -55,6 +55,7 @@ jobs:
         run: pip install borsapy pandas numpy
 
       - name: Geçmiş veri önbelleği
+        if: ${{ !startsWith(steps.mod.outputs.mod, 'haftalik') }}
         uses: actions/cache@v4
         with:
           path: veri_gece/gunluk
@@ -67,6 +68,10 @@ jobs:
         run: |
           if [ "${{ steps.mod.outputs.mod }}" = "veri" ]; then
             python veri_biriktir.py
+          elif [ "${{ steps.mod.outputs.mod }}" = "haftalik_sabah" ]; then
+            python haftalik_robot.py sabah
+          elif [ "${{ steps.mod.outputs.mod }}" = "haftalik" ]; then
+            python haftalik_robot.py saat
           else
             python gece_robotu.py ${{ steps.mod.outputs.mod }}
           fi
@@ -78,5 +83,8 @@ jobs:
           git config user.email "robot@users.noreply.github.com"
           git add -A
           git diff --cached --quiet || git commit -m "${{ steps.mod.outputs.mod }} $(date +%F)"
-          git pull --rebase --autostash || true
-          git push || true
+          for i in 1 2 3; do
+            git pull --rebase --autostash || true
+            git push && break
+            sleep 5
+          done
