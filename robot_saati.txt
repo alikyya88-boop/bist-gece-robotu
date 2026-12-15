@@ -1,0 +1,89 @@
+// ROBOT SAATİ — GitHub'daki gece ve haftalık robotu tam saatinde başlatır.
+// Anahtar (token) koda YAZILMAZ: Proje Ayarları > Komut dosyası özellikleri > GITHUB_TOKEN
+
+var DEPO = 'alikyya88-boop/bist-gece-robotu';
+var SAATLER = [            // hafta içi, Türkiye saati
+  { mod: 'sonuc', saat: '13:30' },
+  { mod: 'liste', saat: '17:15' },
+  { mod: 'liste', saat: '17:35' },   // yedek: ilki başarılıysa robot kendisi atlar
+  { mod: 'veri',  saat: '18:45' },
+  // HAFTALIK ROBOT: sabah listesi + seans içinde her saat (15 dk gecikmeli veri için +20 dk)
+  { mod: 'haftalik_sabah', saat: '10:20' },
+  { mod: 'haftalik', saat: '11:20' },
+  { mod: 'haftalik', saat: '12:20' },
+  { mod: 'haftalik', saat: '13:20' },
+  { mod: 'haftalik', saat: '14:20' },
+  { mod: 'haftalik', saat: '15:20' },
+  { mod: 'haftalik', saat: '16:20' },
+  { mod: 'haftalik', saat: '17:20' },
+  { mod: 'haftalik_gunsonu', saat: '18:00' }
+];
+var PENCERE_DK = 25;       // saat geçtiyse en fazla bu kadar dakika içinde başlatır
+
+function robotuBaslat_(mod) {
+  var token = PropertiesService.getScriptProperties().getProperty('GITHUB_TOKEN');
+  if (!token) throw new Error('GITHUB_TOKEN bulunamadı (Proje Ayarları > Komut dosyası özellikleri)');
+  var url = 'https://api.github.com/repos/' + DEPO + '/actions/workflows/robot.yml/dispatches';
+  var cevap = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'Authorization': 'Bearer ' + token,
+      'Accept': 'application/vnd.github+json',
+      'User-Agent': 'robot-saati'
+    },
+    payload: JSON.stringify({ ref: 'main', inputs: { mod: mod } }),
+    muteHttpExceptions: true
+  });
+  return cevap.getResponseCode();   // 204 = başarılı
+}
+
+// Her 5 dakikada bir çalışır (kurulum() ile ayarlanır)
+function kontrol() {
+  var tz = 'Europe/Istanbul';
+  var simdi = new Date();
+  var gun = Number(Utilities.formatDate(simdi, tz, 'u'));        // 1=Pzt ... 7=Paz
+  if (gun > 5) return;
+  var bugun = Utilities.formatDate(simdi, tz, 'yyyy-MM-dd');
+  var dk = Number(Utilities.formatDate(simdi, tz, 'H')) * 60 + Number(Utilities.formatDate(simdi, tz, 'm'));
+  var ozellik = PropertiesService.getScriptProperties();
+  SAATLER.forEach(function (s) {
+    var p = s.saat.split(':');
+    var hedef = Number(p[0]) * 60 + Number(p[1]);
+    var anahtar = 'yapildi_' + s.mod + s.saat + '_' + bugun;
+    if (dk >= hedef && dk < hedef + PENCERE_DK && !ozellik.getProperty(anahtar)) {
+      var kod = robotuBaslat_(s.mod);
+      if (kod === 204) {
+        ozellik.setProperty(anahtar, '1');
+        console.log(s.mod + ' başlatıldı');
+      } else {
+        console.log(s.mod + ' HATA ' + kod);
+        MailApp.sendEmail(Session.getEffectiveUser().getEmail(),
+          'ROBOT SAATİ HATA - ' + s.mod,
+          'GitHub robotu başlatılamadı. Hata kodu: ' + kod +
+          '\n401 = anahtar yanlış/süresi dolmuş, 404 = depo adı yanlış.\n5 dakika sonra tekrar denenecek.');
+      }
+    }
+  });
+  temizle_(ozellik, bugun);
+}
+
+function temizle_(ozellik, bugun) {   // eski günlerin kayıtlarını sil
+  var hepsi = ozellik.getProperties();
+  Object.keys(hepsi).forEach(function (k) {
+    if (k.indexOf('yapildi_') === 0 && k.slice(-10) < bugun) ozellik.deleteProperty(k);
+  });
+}
+
+// BİR KEZ çalıştır: 5 dakikalık zamanlayıcıyı kurar
+function kurulum() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('kontrol').timeBased().everyMinutes(5).create();
+  console.log('Kurulum tamam: kontrol() her 5 dakikada bir çalışacak.');
+}
+
+// DENEME: robotu hemen "dolar" modunda başlatır (zararsız, 1-2 dk sürer)
+function test() {
+  var kod = robotuBaslat_('dolar');
+  console.log('Sonuç kodu: ' + kod + (kod === 204 ? '  -> BAŞARILI' : '  -> HATA'));
+}

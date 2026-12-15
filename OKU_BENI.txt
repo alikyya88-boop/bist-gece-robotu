@@ -41,15 +41,15 @@ DOLAR KURU
 HAFTALIK ROBOT (15.12.2026) - haftalik_robot.py
   Seans içinde alır, en fazla 10 seans tutar. Veri 15 dk gecikmeli.
   1. kademe: BIST100 1 saatlik Supertrend(10,3). SAT iken yeni alım yok.
-  2. kademe: temel kriterler; sanayi borçluluk sınırı 4 / 1,5 (sadece haftalık robotta).
+  2. kademe: Yıldız/Ana pazar + halka açıklık <%80 + özkaynak eksi değil + spor hissesi değil.
   3. kademe: likit 150 + 2. kademe + 1 yıllık zirveye %10'dan yakın + son 5 günde yükselmiş.
-     AL  : saatlik mum kapanışı dünkü zirvenin üstünde (sıra: son 1 ay getirisi), en fazla 5 hisse.
-     SAT : +%5 limit (alır almaz gir) | 17:00 mumu dünkü dibin altında kapanırsa | en geç 10. seans.
+     AL  : saatlik mum kapanışı dünkü zirvenin üstünde. DENEME MODU: hisse sınırı yok, her sinyal alınmış sayılır.
+     SAT : +%3 limit (alır almaz gir) | 17:00 mumu dünkü dibin altında kapanırsa | en geç 10. seans.
   ZAMANLAR: 10:20 sabah listesi (e-posta), 11:20 ... 17:20 her saat (sadece AL/SAT varsa e-posta),
-            17:20 gün sonu özeti (her gün e-posta).
+            18:00 gün sonu özeti (her gün e-posta).
   KAYITLAR (veri_haftalik/):
      acik_pozisyonlar.csv  - kâğıt üzerinde açık pozisyonlar
      islemler.csv          - kapanan işlemler ve getirisi
      calisma_kaydi.csv     - her çalışmada 1. kademe durumu, takip sayısı, olaylar
      takip_YYYYMMDD.csv    - o günün takip listesi
-  ELLE: Actions -> Run workflow -> mod: haftalik_sabah veya haftalik
+  ELLE: Actions -> Run workflow -> mod: haftalik_sabah, haftalik veya haftalik_gunsonu

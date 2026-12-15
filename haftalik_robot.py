@@ -2,17 +2,16 @@
 
 1. KADEME (borsa): BIST100 1 SAATLİK grafikte Supertrend(10,3).
    AL ise yeni alım serbest, SAT ise yeni alım yok (eldeki hisseler kendi kuralıyla satılır).
-2. KADEME (temel): temel_robot kriterleri; sadece sanayi borçluluk sınırları
-   net borç/FAVÖK 4, net borç/özkaynak 1,5 (haftalık robota özel).
+2. KADEME: Yıldız veya Ana pazar + halka açıklık %80'in altında + özkaynak eksi değil + spor hissesi değil.
 3. KADEME (hisse):
    Sabah takip listesi = en likit 150 + 2. kademeden geçen + 1 yıllık zirveye %10'dan yakın
    + son 5 günde yükselmiş. Sıra: son 1 ay (20 gün) getirisi.
    AL: saatlik mum kapanışı DÜNKÜ ZİRVENİN üstündeyse (tavana yakın değilse).
-   SAT: +%5 limit (alımdan hemen sonra girilir) | 17:00 mum kapanışı dünkü dibin altındaysa
+   SAT: +%3 limit (alımdan hemen sonra girilir) | 17:00 mum kapanışı dünkü dibin altındaysa
         | en geç 10. seans 17:00.
-   En fazla 5 hisse (hisse başı portföyün 1/5'i).
+   DENEME MODU: hisse sayısı sınırı YOK — sinyal veren her hisse alınmış sayılır (sinyal kalitesini ölçmek için).
 
-Çalışma: hafta içi 10:20 (sabah listesi) ve 11:20, 12:20 ... 17:20 (her saat).
+Çalışma: hafta içi 10:20 sabah listesi, 11:20 ... 17:20 her saat (sadece AL/SAT varsa e-posta), 18:00 gün sonu özeti.
 Robot her çalışmada en son TAMAMLANMIŞ saatlik muma bakar (15 dk gecikme dahil).
 Kayıtlar: veri_haftalik/
 """
@@ -25,18 +24,17 @@ import numpy as np
 import pandas as pd
 
 AYAR = {
-    "portfoy": 30000,        # TL — haftalık robota ayırdığın para (kendine göre değiştir)
-    "hisse_sayisi": 5,
+    "islem_tutari": 6000,    # TL — her alım için varsayılan tutar (lot hesabı ve TL sonucu için)
+    "hisse_sayisi": None,    # None = sınırsız (deneme modu)
     "likit_sayi": 150,
     "zirve_yakin": -10.0,    # 1 yıllık zirveye uzaklık en fazla %10
-    "hedef": 5.0,            # +%5 limit satış
+    "hedef": 3.0,            # +%3 limit satış
     "max_seans": 10,
     "tavan_sinir": 9.5,      # dünkü kapanışa göre bundan fazla yükselmişse alınmaz
     "alim_ust": 1.0,         # AL mailindeki fiyattan en fazla %1 yukarıya limit alış
     "kayma": 0.05,           # kâğıt takipte alış ve satışta varsayılan kayma %
     "gecikme_dk": 15,        # veri gecikmesi
     "st_n": 10, "st_k": 3.0, # 1. kademe Supertrend
-    "nb_favok": 4.0, "nb_ozk": 1.5,   # haftalık robota özel borçluluk sınırları (sanayi)
 }
 
 KLASOR = "veri_haftalik"
@@ -132,34 +130,28 @@ def kapi_yazi(K):
 
 
 # ----------------------------------------------------------------- 2. kademe
+SPOR = {"BJKAS", "FENER", "GSRAY", "TSPOR"}
+
+
 def temel_gecenler():
-    """temel.csv'yi haftalık robotun borçluluk sınırlarıyla yeniden değerlendirir."""
+    """HAFTALIK ROBOT 2. KADEME (kullanıcı kararı 15.12.2026): sadece
+       - pazar: Yıldız veya Ana pazar
+       - halka açıklık %80'in altında (bilinmiyorsa geçer, uyarı yazılır)
+       - özkaynak eksi değil
+       - spor hissesi değil (BJKAS, FENER, GSRAY, TSPOR)
+    Veri kaynağı: gece robotunun her akşam güncellediği veri_gece/temel.csv."""
     import temel_robot as tr
     T, uyari = tr.oku()
     if T is None:
         return None, uyari
-    eski = dict(tr.KRITER)
-    tr.KRITER["sanayi_netborc_favok_max"] = AYAR["nb_favok"]
-    tr.KRITER["sanayi_netborc_ozk_max"] = AYAR["nb_ozk"]
-    gecen = set()
-    try:
-        for _, r in T.iterrows():
-            if r.get("tip") in ("hata", None) or (isinstance(r.get("tip"), float)):
-                continue
-            rr = {k: (None if (isinstance(v, float) and np.isnan(v)) else v) for k, v in r.items()}
-            for k in ("halka", "ozk", "netborc_favok", "netborc_ozk", "netborc_varlik", "teknik_ozk"):
-                if rr.get(k) is None:
-                    rr[k] = np.nan if k == "halka" else None
-            try:
-                sebep, _ = tr.degerlendir(rr)
-            except Exception:
-                sebep = ["değerlendirilemedi"]
-            if not sebep:
-                gecen.add(r.hisse)
-    finally:
-        tr.KRITER.clear()
-        tr.KRITER.update(eski)
-    return gecen, uyari
+    pz = T.get("pazar_durum", pd.Series("belirsiz", index=T.index)).fillna("belirsiz").astype(str)
+    halka = pd.to_numeric(T.get("halka"), errors="coerce")
+    ozk = pd.to_numeric(T.get("ozk"), errors="coerce")
+    gec = pz.isin(["YILDIZ", "ANA"]) & ~(halka >= 80) & ~(ozk < 0) & ~T.hisse.isin(SPOR)
+    bilinmeyen = T[gec & halka.isna()].hisse.tolist()
+    if bilinmeyen:
+        uyari = (uyari + "\n" if uyari else "") + "Halka açıklığı bilinmeyen (geçti sayıldı): " + ", ".join(bilinmeyen[:15])
+    return set(T[gec].hisse), uyari
 
 
 # ----------------------------------------------------------------- 3. kademe: sabah takip listesi
@@ -305,9 +297,9 @@ def alim_tarama(bp, L, A, K, simdi, olaylar, bilgi):
     if K["durum"] != "AL":
         bilgi.append("Alım taraması: 1. kademe SAT -> yeni alım yok.")
         return A
-    bos = AYAR["hisse_sayisi"] - len(A)
+    bos = 10 ** 6 if not AYAR["hisse_sayisi"] else AYAR["hisse_sayisi"] - len(A)
     if bos <= 0:
-        bilgi.append("Alım taraması: 5 pozisyon dolu.")
+        bilgi.append("Alım taraması: pozisyonlar dolu.")
         return A
     bugun = simdi.strftime("%Y-%m-%d")
     bugun_satilan = set()
@@ -332,7 +324,7 @@ def alim_tarama(bp, L, A, K, simdi, olaylar, bilgi):
     bilgi.append(f"Alım taraması ({sm}:00 mumu): takipteki {len(T)} hisseden AL sinyali veren {len(sinyal)}"
                  + (": " + ", ".join(x["hisse"] for x in sinyal) if sinyal else ""))
     sinyal = sorted(sinyal, key=lambda x: -x["ret20"])[:bos]
-    tutar = AYAR["portfoy"] / AYAR["hisse_sayisi"]
+    tutar = AYAR["islem_tutari"]
     yeni = []
     for x in sinyal:
         lot = max(int(tutar // (x["fiyat"] * (1 + AYAR["alim_ust"] / 100))), 1)
@@ -352,7 +344,7 @@ def alim_tarama(bp, L, A, K, simdi, olaylar, bilgi):
 def ozet_yazi(A, simdi):
     s = []
     if len(A):
-        s.append(f"AÇIK POZİSYONLAR ({len(A)}/{AYAR['hisse_sayisi']}):")
+        s.append(f"AÇIK POZİSYONLAR ({len(A)}):")
         for _, p in A.iterrows():
             s.append(f"   {p.hisse:<7} alış {p.alis_tarih} {p.alis_saat}  {float(p.al):.2f}  {int(p.lot)} lot"
                      f"  | hedef {float(p.al) * (1 + AYAR['hedef'] / 100):.2f}")
@@ -361,12 +353,16 @@ def ozet_yazi(A, simdi):
     if os.path.exists(ISLEM):
         I = pd.read_csv(ISLEM)
         if len(I):
-            port = I.net.sum() / AYAR["hisse_sayisi"]
-            s.append(f"KAPANAN İŞLEMLER: {len(I)} | kârlı %{(I.net > 0).mean() * 100:.0f} | işlem başı {I.net.mean():+.2f}%"
-                     f" | portföye toplam {port:+.2f}% (~{AYAR['portfoy'] * port / 100:+,.0f} TL)")
-            for _, x in I.tail(5).iterrows():
+            tl = (I.net / 100 * AYAR["islem_tutari"]).sum()
+            s.append(f"KAPANAN İŞLEMLER: {len(I)} | kârlı %{(I.net > 0).mean() * 100:.0f} | işlem başı ort {I.net.mean():+.2f}%"
+                     f" | medyan {I.net.median():+.2f}% | toplam ~{tl:+,.0f} TL (her işlem {AYAR['islem_tutari']:,} TL sayıldı)")
+            I["hafta"] = pd.to_datetime(I.satis_zaman.astype(str).str[:10]).dt.strftime("%G-H%V")
+            H = I.groupby("hafta").net.agg(["count", "mean"]).tail(4)
+            for h, r in H.iterrows():
+                s.append(f"   {h}: {int(r['count'])} işlem, işlem başı {r['mean']:+.2f}%")
+            for _, x in I.tail(8).iterrows():
                 s.append(f"   {x.hisse:<7} {x.alis_tarih} -> {str(x.satis_zaman)[:10]}  {x.net:+.2f}%  {x.neden}")
-    s.append("Beklenti (son 3 yıl testi): ayda ~30 işlem, işlemlerin ~%55'i kârlı, aylık ortalama %3,5-4.")
+    s.append("Beklenti (son 3 yıl testi, sınırsız, +%3 hedef, gecikmeli): ayda ~65 işlem, ~%67'si kârlı, işlem başı ort. ~+%0,47.")
     return "\n".join(s)
 
 
@@ -410,7 +406,7 @@ def calis(mod="saat"):
     for b in bilgi:
         print(b)
     print(ozet_yazi(A, simdi))
-    if mod == "sabah" or (sm is not None and sm >= 16):
+    if mod in ("sabah", "gunsonu"):
         T = L[L.takipte]
         print("-" * 66)
         print(f"BUGÜNÜN TAKİP LİSTESİ ({len(T)} hisse; fiyat DÜNKÜ ZİRVEYİ saat kapanışında geçerse AL gelir):")
@@ -418,7 +414,7 @@ def calis(mod="saat"):
             print(f"   {r.hisse:<7} dünkü zirve {r.dun_zirve:>9.2f} | 1 ay %{r.ret20:+6.1f} | zirveye %{r.zirve250:+5.1f}")
         print(notlar)
     print("=" * 66)
-    print("KURALLAR: AL gelince limitle al, hemen +%5 limit satış gir. SAT gelince sat. 1. kademe SAT iken yeni alım yok.")
+    print("KURALLAR: AL gelince limitle al, hemen +%3 limit satış gir. SAT gelince sat. 1. kademe SAT iken yeni alım yok.")
     log_yaz(dict(zaman=simdi.strftime("%Y-%m-%d %H:%M"), mod=mod, mum=sm, kapi=K["durum"], bist=K.get("kapanis"),
                  cizgi=K.get("cizgi"), takip=int(L.takipte.sum()), acik=";".join(A.hisse) if len(A) else "",
                  olay=" | ".join(f"{t}:{m.split(':')[0]}" for t, m in olaylar)))
@@ -451,7 +447,7 @@ def calistir_ve_gonder(mod):
                                                      ("SAT: " + ", ".join(sat)) if sat else ""] if x) + f" ({simdi:%H:%M})"
     elif mod == "sabah":
         konu = f"Haftalık robot - sabah listesi {simdi:%d.%m} (1. kademe {durum})"
-    elif simdi.hour >= 17:
+    elif mod == "gunsonu":
         konu = f"Haftalık robot - gün sonu {simdi:%d.%m} (1. kademe {durum})"
     elif "UYARI" in turler:
         konu = f"HAFTALIK - UYARI {simdi:%d.%m %H:%M}"
@@ -463,4 +459,4 @@ def calistir_ve_gonder(mod):
 
 if __name__ == "__main__":
     mod = sys.argv[1] if len(sys.argv) > 1 else "saat"
-    calistir_ve_gonder("sabah" if mod.startswith("sabah") else "saat")
+    calistir_ve_gonder("sabah" if mod.startswith("sabah") else ("gunsonu" if mod.startswith("gunsonu") else "saat"))

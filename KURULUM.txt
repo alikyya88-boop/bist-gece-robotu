@@ -1,0 +1,40 @@
+HAFTALIK ROBOT - SIFIRDAN KURULUM (15.12.2026)
+
+DOSYALAR
+  haftalik_robot.py  -> GitHub deposuna (ana klasöre)
+  OKU_BENI.txt       -> GitHub deposuna (ana klasöre, eskisinin üzerine)
+  robot.yml.txt      -> içeriği GitHub'da .github/workflows/robot.yml dosyasına yapıştırılır
+  robot_saati.txt    -> içeriği Google Apps Script "Robot Saati" projesine yapıştırılır
+
+ADIM 1 - GitHub'a 2 dosya
+  Depo -> Add file -> Upload files -> haftalik_robot.py ve OKU_BENI.txt sürükle -> Commit changes
+
+ADIM 2 - robot.yml
+  Depo -> .github -> workflows -> robot.yml -> kalem simgesi
+  Ctrl+A, Delete -> robot.yml.txt içeriğini yapıştır -> Commit changes
+
+ADIM 3 - Robot Saati (Apps Script)
+  script.google.com -> Robot Saati -> Kod.gs
+  Ctrl+A, Delete -> robot_saati.txt içeriğini yapıştır -> Ctrl+S
+  Üstte fonksiyon kutusundan "kurulum" seç -> Çalıştır -> "Yürütme tamamlandı"
+  (GitHub anahtarı Proje Ayarları'nda kayıtlı, yeniden girmeye gerek yok)
+
+ADIM 4 - Deneme
+  GitHub -> Actions -> Gece Robotu -> Run workflow -> mod: haftalik_sabah -> Run
+  Birkaç dakika içinde "Haftalık robot - sabah listesi" maili gelmeli.
+
+ROBOTUN KURALLARI
+  1. kademe: BIST100 1 saatlik Supertrend(10,3). Her saat yeniden bakılır. SAT iken yeni alım yok.
+  2. kademe: Yıldız/Ana pazar + halka açıklık <%80 + özkaynak eksi değil + spor hissesi değil.
+  3. kademe: likit 150 içinden 1 yıllık zirveye %10'dan yakın + son 5 günde yükselmiş hisseler.
+             AL : saatlik mum kapanışı dünkü zirvenin üstünde.
+             SAT: +%3 limit (alır almaz gir) | 17:00 mumu dünkü dibin altında | en geç 10. seans.
+  DENEME MODU: hisse sınırı yok, her sinyal alınmış sayılır. Veri 15 dk gecikmeli.
+
+MAİL SAATLERİ
+  10:20          sabah listesi (her gün)
+  11:20 - 17:20  her saat, sadece AL veya SAT varsa
+  18:00          gün sonu özeti (her gün)
+
+KAYITLAR (GitHub'da veri_haftalik klasörü)
+  acik_pozisyonlar.csv, islemler.csv, calisma_kaydi.csv, takip_YYYYMMDD.csv
