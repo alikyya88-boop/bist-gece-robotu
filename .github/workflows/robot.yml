@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       mod:
-        description: "liste / sonuc / veri / dolar / temel / haftalik / haftalik_sabah"
+        description: "liste / sonuc / veri / dolar / temel / haftalik / haftalik_sabah / haftalik_gunsonu"
         required: true
         default: "liste"
 
@@ -70,6 +70,8 @@ jobs:
             python veri_biriktir.py
           elif [ "${{ steps.mod.outputs.mod }}" = "haftalik_sabah" ]; then
             python haftalik_robot.py sabah
+          elif [ "${{ steps.mod.outputs.mod }}" = "haftalik_gunsonu" ]; then
+            python haftalik_robot.py gunsonu
           elif [ "${{ steps.mod.outputs.mod }}" = "haftalik" ]; then
             python haftalik_robot.py saat
           else
