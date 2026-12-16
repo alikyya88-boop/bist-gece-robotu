@@ -487,7 +487,16 @@ if __name__ == "__main__":
     mod = mod.casefold().replace("i\u0307", "i").strip()
     bugun = date.today().strftime("%d.%m.%Y")
     if mod == "sonuc" or mod == "sonuç":
-        calistir_ve_gonder(sonuc, f"Gece robotu - sonuçlar {bugun}")
+        # Aynı gün ikinci kez mail atmasın: Robot Saati 13:30'da çalıştırdıysa GitHub'ın yedek
+        # zamanlayıcısı (geç kalarak) tekrar çalıştığında sonuç maili gönderilmez. Elle çalıştırma her zaman gönderir.
+        isaret = os.path.join(KLASOR, f"sonuc_gonderildi_{date.today():%Y%m%d}.txt")
+        if os.path.exists(isaret) and os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+            print("Bugünün sonuç maili daha önce gönderildi (yedek zamanlayıcı), tekrar gönderilmiyor.")
+        else:
+            calistir_ve_gonder(sonuc, f"Gece robotu - sonuçlar {bugun}")
+            os.makedirs(KLASOR, exist_ok=True)
+            with open(isaret, "w") as f:
+                f.write(datetime.now().isoformat())
     elif mod == "veri":
         import veri_biriktir
         veri_biriktir.main()
