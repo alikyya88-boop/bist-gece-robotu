@@ -1,0 +1,2 @@
+hisse  fiyat  dun  degisim  hacim_kat  ort20_fark      atr     skor  lot   tutar
+SARAE  48.92 47.8 2.343096   1.232693   30.068331 7.205577 1.733333  111 5430.12
