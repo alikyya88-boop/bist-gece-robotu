@@ -301,7 +301,10 @@ def pazar_durumlari(semboller):
         if kap:
             pz = _kap_pay_pazari(kap, s)
             time.sleep(0.15)
-        pz = pz or str(kayit.get(s, "")).upper()
+        bilinen = ("ANA PAZAR", "ALT PAZAR", "YILDIZ", "YAKIN İZLEME")
+        if not any(b in str(pz).upper() for b in bilinen):   # KAP boş ya da tanınmayan cevap verdiyse
+            pz = str(kayit.get(s, "")).upper()                # yedek liste (veri_gece/pazar.csv)
+        pz = str(pz).upper()
         if "ANA PAZAR" in pz:
             out[s] = "ANA"
         elif "ALT PAZAR" in pz:

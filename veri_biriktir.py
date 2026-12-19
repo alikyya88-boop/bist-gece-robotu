@@ -115,7 +115,8 @@ def main():
         dolar_kaydet()
     except Exception as e:
         print("Dolar kaydı hatası:", e)
-    temel_yenile()
+    # NOT (19.12.2026): temel_yenile() uzun sürüp işi süre sınırında kestirebildiği için
+    # önce fiyat arşivi yazılır, temel veri en sona alındı.
     liste = semboller()
     print(f"{len(liste)} sembol")
     for ad, (aralik, donemler) in ARALIKLAR.items():
@@ -151,6 +152,7 @@ def main():
             yazilan.append(gun)
         toplam = len([f for f in os.listdir(klasor) if f.endswith(".csv.gz")])
         print(f"{ad}: {len(yazilan)} yeni gün eklendi | arşivde toplam {toplam} gün")
+    temel_yenile()
 
 
 if __name__ == "__main__":

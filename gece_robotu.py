@@ -357,6 +357,41 @@ def _saatlik(bp, s):
         return None
 
 
+def _satis(al, acilis, ert, hs, hp):
+    """Ertesi gün satış kuralı: açılış >= hedef ise açılıştan; değilse 10-13 arası hedefe gelirse oradan; gelmezse 13:00 fiyatı."""
+    hedef = al * (1 + hp / 100)
+    if acilis >= hedef:
+        return acilis, "açılış"
+    if hs is None:
+        return None, None
+    x = hs[(hs.tarih == ert) & (hs.saat >= 10) & (hs.saat <= 12)].sort_values("saat")
+    for _, b in x.iterrows():
+        if b.High >= hedef * 1.001:
+            return max(float(b.Open), hedef), f"hedefe geldi ({int(b.saat)}:00 civarı)"
+    if len(x):
+        return float(x.Close.iloc[-1]), "13:00 (hedef gelmedi)"
+    return None, None
+
+
+def _gercekci_alis(tarih, hisse, ek_dk=5):
+    """Liste mailinin gittiği andan ek_dk sonraki fiyat (veri_arsiv/1dk). Bulunamazsa NaN."""
+    try:
+        isaret = os.path.join(KLASOR, f"gonderildi_{tarih.replace('-', '')}.txt")
+        if not os.path.exists(isaret):
+            return np.nan
+        with open(isaret, encoding="utf-8") as f:
+            zaman = pd.Timestamp(f.read().strip()[:19]) + pd.Timedelta(minutes=ek_dk)
+        yol = os.path.join("veri_arsiv", "1dk", f"{tarih}.csv.gz")
+        if not os.path.exists(yol):
+            return np.nan
+        m = pd.read_csv(yol)
+        m = m[m.hisse == hisse]
+        m = m[m.Date.str[11:16] <= zaman.strftime("%H:%M")]
+        return float(m.Close.iloc[-1]) if len(m) else np.nan
+    except Exception:
+        return np.nan
+
+
 def sonuc():
     """Kayıtlı listelerin sonucu. Alış: kapanış fiyatı.
     Satış kuralı: açılış >= maliyet+hedef (%0,5; eski kayıtlarda %0,2) ise açılıştan; değilse 13:00'e kadar hedefe gelirse oradan;
@@ -391,27 +426,22 @@ def sonuc():
         ert = d.index[i + 1].strftime("%Y-%m-%d")
         hp = float(r.hedef) if "hedef" in K.columns and pd.notna(r.hedef) else 0.2
         n_gun = int(r.n) if "n" in K.columns and pd.notna(r.n) else 10
-        hedef = al * (1 + hp / 100)
-        if acilis >= hedef:
-            sat, nasil = acilis, "açılış"
-        else:
-            sat, nasil = None, None
-            if hs is not None:
-                x = hs[(hs.tarih == ert) & (hs.saat >= 10) & (hs.saat <= 12)].sort_values("saat")
-                for _, b in x.iterrows():
-                    if b.High >= hedef * 1.001:
-                        sat, nasil = max(float(b.Open), hedef), f"hedefe geldi ({int(b.saat)}:00 civarı)"
-                        break
-                if sat is None and len(x):
-                    sat, nasil = float(x.Close.iloc[-1]), "13:00 (hedef gelmedi)"
-            if sat is None:
-                if hs is None or not len(hs[hs.tarih == ert]):
-                    continue                          # saatlik veri yok / gün bitmedi
+        sat, nasil = _satis(al, acilis, ert, hs, hp)
+        if sat is None:
+            continue                                  # saatlik veri yok / gün bitmedi
         k = AYAR["kayma"]
         net = (sat * (1 - k / 100) / (al * (1 + k / 100)) - 1) * 100
         net_acilis = (acilis * (1 - k / 100) / (al * (1 + k / 100)) - 1) * 100
         kp = r.kapi if "kapi" in K.columns and isinstance(r.kapi, str) else "AL"   # eski kayıtlar: kapı yoktu
-        satir.append(dict(tarih=r.tarih, hisse=r.hisse, al=al, sat=sat, nasil=nasil, net=net, net_acilis=net_acilis, kapi=kp, n=n_gun))
+        # KARŞILAŞTIRMA: kapanış seansı yerine mailden 5 dk sonra (~17:20) alınsaydı (1 dk arşivinden)
+        al_g = _gercekci_alis(r.tarih, r.hisse)
+        net_g = np.nan
+        if al_g == al_g:
+            sat_g, _ = _satis(al_g, acilis, ert, hs, hp)
+            if sat_g is not None:
+                net_g = (sat_g * (1 - k / 100) / (al_g * (1 + k / 100)) - 1) * 100
+        satir.append(dict(tarih=r.tarih, hisse=r.hisse, al=al, sat=sat, nasil=nasil, net=net, net_acilis=net_acilis, kapi=kp, n=n_gun,
+                          al_gercek=al_g, net_gercek=net_g))
     S = pd.DataFrame(satir)
     if S.empty:
         print("Sonuçlanmış işlem yok (ilk liste ertesi gün 13:00'ten sonra sonuçlanır).")
@@ -424,7 +454,8 @@ def sonuc():
         etiket = "" if grp.kapi.iloc[0] == "AL" else "   [1. kademe SAT — alınmadı, sadece bilgi]"
         print(f" {t}: ortalama {grp.net.mean():+.2f}%   ({len(grp)} hisse, {int((grp.net < 0).sum())} zararlı){etiket}")
         for _, x in grp.iterrows():
-            print(f"     {x.hisse:<7} al {x.al:>9.2f}  sat {x.sat:>9.2f}  {x.net:+6.2f}%   {x.nasil}")
+            g = f"   | 17:20'de alınsaydı {x.al_gercek:.2f} -> {x.net_gercek:+.2f}%" if x.net_gercek == x.net_gercek else ""
+            print(f"     {x.hisse:<7} al {x.al:>9.2f}  sat {x.sat:>9.2f}  {x.net:+6.2f}%   {x.nasil}{g}")
     A = S[S.kapi == "AL"]
     B = S[S.kapi != "AL"]
     print("-" * 62)
@@ -436,6 +467,10 @@ def sonuc():
         print(f" (Karşılaştırma - sadece açılışta satsaydık: {A.net_acilis.mean():+.3f}%, zararlı %{(A.net_acilis < 0).mean() * 100:.0f})")
         toplam = (A.groupby("tarih").net.sum() / A.groupby("tarih").n.first()).sum()
         print(f" Portföye göre toplam: {toplam:+.2f}%  ≈ {AYAR['portfoy'] * toplam / 100:+,.0f} TL")
+        Ag = A.dropna(subset=["net_gercek"])
+        if len(Ag):
+            print(f" 17:20'de alınsaydı ({len(Ag)} işlem): işlem başı {Ag.net_gercek.mean():+.3f}%"
+                  f"  (aynı işlemlerde robot: {Ag.net.mean():+.3f}%)")
     else:
         print(" Henüz 1. kademe AL gününde alınmış gece yok.")
     if len(B):
@@ -443,6 +478,9 @@ def sonuc():
         tb = (B.groupby("tarih").net.sum() / B.groupby("tarih").n.first()).sum()
         print(f" SAT günleri ({len(GB)} gece) alınsaydı: işlem başı {B.net.mean():+.3f}%, portföye toplam {tb:+.2f}%"
               f"  → kapı {'işe yaradı' if tb < 0 else 'bu sefer kazanç kaçırttı'}")
+        Bg = B.dropna(subset=["net_gercek"])
+        if len(Bg):
+            print(f"   17:20'de alınsaydı ({len(Bg)} işlem): işlem başı {Bg.net_gercek.mean():+.3f}%  (robot: {Bg.net.mean():+.3f}%)")
     print(" Beklenti (geçmiş test, yeni sistem): işlem başına +%0,35 civarı, işlemlerin ~%83'ü kârlı")
     print("=" * 62)
     S.to_csv(os.path.join(KLASOR, "kagit_sonuclar.csv"), index=False)
